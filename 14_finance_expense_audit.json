@@ -1,0 +1,54 @@
+{
+  "name": "14 - Finance Expense Audit & Anomaly Detection Agent",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "days", "daysInterval": 1 }] } },
+      "id": "audit-schedule", "name": "Daily Expense Audit",
+      "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1, "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate pulling expense reports from ERP/expense system\nconst expenses = [\n  { id: 'EXP-001', employee: 'John Smith', dept: 'Engineering', category: 'Travel', amount: 2840, date: '2026-06-25', vendor: 'Delta Airlines', description: 'Flight to SF conference', receipt: true, pre_approved: false },\n  { id: 'EXP-002', employee: 'Jane Doe', dept: 'Sales', category: 'Entertainment', amount: 890, date: '2026-06-24', vendor: 'The Capital Grille', description: 'Client dinner', receipt: true, pre_approved: true, attendees: 4 },\n  { id: 'EXP-003', employee: 'Bob Johnson', dept: 'Marketing', category: 'Software', amount: 5200, date: '2026-06-23', vendor: 'Unknown Vendor', description: 'Annual software license', receipt: false, pre_approved: false },\n  { id: 'EXP-004', employee: 'Alice Wong', dept: 'Engineering', category: 'Equipment', amount: 450, date: '2026-06-25', vendor: 'Best Buy', description: 'Keyboard and mouse', receipt: true, pre_approved: false },\n  { id: 'EXP-005', employee: 'Mike Chen', dept: 'Finance', category: 'Training', amount: 3100, date: '2026-06-22', vendor: 'Coursera for Business', description: 'Team training subscription', receipt: true, pre_approved: true }\n];\n\nconst policies = { travel_limit: 3000, entertainment_per_person: 150, equipment_limit: 500, software_requires_approval: 1000, receipt_required_above: 25 };\nconst flagged = expenses.filter(e => {\n  if (!e.receipt && e.amount > policies.receipt_required_above) return true;\n  if (e.category === 'Software' && e.amount > policies.software_requires_approval && !e.pre_approved) return true;\n  if (e.category === 'Entertainment') { const perPerson = e.amount / (e.attendees || 1); if (perPerson > policies.entertainment_per_person) return true; }\n  if (e.category === 'Travel' && e.amount > policies.travel_limit && !e.pre_approved) return true;\n  return false;\n});\n\nreturn [{ json: { audit_date: new Date().toISOString(), total_expenses: expenses.length, total_amount: expenses.reduce((s,e) => s + e.amount, 0), flagged_count: flagged.length, flagged_amount: flagged.reduce((s,e) => s + e.amount, 0), all_expenses: expenses, flagged_expenses: flagged, policies } }];"
+      },
+      "id": "fetch-expenses", "name": "Fetch Expense Reports",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are a financial compliance AI and expense auditor. Analyze these expense reports for policy violations, anomalies, and fraud indicators.\n\nAUDIT PERIOD: {{ $json.audit_date }}\nTOTAL EXPENSES: ${{ $json.total_amount }} across {{ $json.total_expenses }} reports\nFLAGGED: {{ $json.flagged_count }} reports (${{ $json.flagged_amount }})\n\nCOMPANY POLICIES: {{ JSON.stringify($json.policies) }}\n\nALL EXPENSES:\n{{ JSON.stringify($json.all_expenses, null, 2) }}\n\nFLAGGED EXPENSES:\n{{ JSON.stringify($json.flagged_expenses, null, 2) }}\n\nReturn JSON:\n{\n  \"AUDIT_VERDICT\": \"CLEAN / VIOLATIONS_FOUND / FRAUD_SUSPECTED\",\n  \"EXPENSE_ANALYSES\": [\n    {\n      \"expense_id\": \"string\",\n      \"status\": \"APPROVED / FLAGGED / REJECT / NEEDS_DOCUMENTATION\",\n      \"reason\": \"specific reason\",\n      \"action\": \"what to do\",\n      \"fraud_risk\": \"HIGH/MEDIUM/LOW/NONE\"\n    }\n  ],\n  \"TOTAL_APPROVED\": number,\n  \"TOTAL_REJECTED\": number,\n  \"TOTAL_NEEDS_REVIEW\": number,\n  \"PATTERNS_DETECTED\": [\"any spending patterns worth noting\"],\n  \"FRAUD_INDICATORS\": [\"specific fraud signals if any\"],\n  \"POLICY_GAPS\": [\"policy changes recommended based on findings\"],\n  \"FINANCE_SUMMARY\": \"3 sentence audit summary for CFO\"\n}" }] },
+        "options": { "maxTokens": 2000, "temperature": 0.1 }
+      },
+      "id": "claude-audit", "name": "Claude Expense Auditor",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet audit = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) audit = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Fetch Expense Reports').item.json), audit, fraud_suspected: audit.AUDIT_VERDICT === 'FRAUD_SUSPECTED' } }];"
+      },
+      "id": "parse-audit", "name": "Parse Audit Results",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "finance@company.com",
+        "toEmail": "cfo@company.com",
+        "subject": "=Daily Expense Audit: {{ $json.audit.AUDIT_VERDICT }} - {{ $json.flagged_count }} flags (${{ $json.flagged_amount }})",
+        "emailFormat": "html",
+        "message": "=<h2>Daily Expense Audit Report</h2><p><strong>Date:</strong> {{ $json.audit_date }}<br><strong>Verdict:</strong> {{ $json.audit.AUDIT_VERDICT }}<br><strong>Total Expenses:</strong> ${{ $json.total_amount }} ({{ $json.total_expenses }} reports)<br><strong>Flagged:</strong> {{ $json.flagged_count }} (${{ $json.flagged_amount }})</p><h3>CFO Summary</h3><p>{{ $json.audit.FINANCE_SUMMARY }}</p><h3>Expense Decisions</h3>{{ ($json.audit.EXPENSE_ANALYSES || []).map(e => '<p><strong>'+e.expense_id+'</strong>: '+e.status+' - '+e.reason+'</p>').join('') }}<h3>Fraud Indicators</h3><ul>{{ ($json.audit.FRAUD_INDICATORS || ['None detected']).map(f => '<li>'+f+'</li>').join('') }}</ul><h3>Policy Recommendations</h3><ul>{{ ($json.audit.POLICY_GAPS || []).map(p => '<li>'+p+'</li>').join('') }}</ul>"
+      },
+      "id": "cfo-report", "name": "Email CFO Report",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    }
+  ],
+  "connections": {
+    "Daily Expense Audit": { "main": [[{ "node": "Fetch Expense Reports", "type": "main", "index": 0 }]] },
+    "Fetch Expense Reports": { "main": [[{ "node": "Claude Expense Auditor", "type": "main", "index": 0 }]] },
+    "Claude Expense Auditor": { "main": [[{ "node": "Parse Audit Results", "type": "main", "index": 0 }]] },
+    "Parse Audit Results": { "main": [[{ "node": "Email CFO Report", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "finance" }, { "name": "compliance" }, { "name": "audit" }]
+}

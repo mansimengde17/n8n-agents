@@ -1,0 +1,114 @@
+{
+  "name": "05 - Amazon/Whole Foods Predictive Inventory Replenishment Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "hours", "hoursInterval": 6 }] }
+      },
+      "id": "inventory-schedule",
+      "name": "6-Hour Inventory Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate fetching POS + inventory data from store system\nconst stores = ['WF-NYC-001', 'WF-LAX-002', 'WF-CHI-003'];\nconst skus = [\n  { sku: 'ORG-BAN-001', name: 'Organic Bananas', category: 'Produce', unit_cost: 0.29, sell_price: 0.69, lead_time_days: 2 },\n  { sku: 'ALM-MLK-001', name: 'Almond Milk 32oz', category: 'Dairy Alt', unit_cost: 1.80, sell_price: 3.99, lead_time_days: 3 },\n  { sku: 'WHL-GRN-BRD', name: 'Whole Grain Bread', category: 'Bakery', unit_cost: 2.10, sell_price: 4.99, lead_time_days: 1 },\n  { sku: 'ORG-SAL-MIX', name: 'Organic Salad Mix', category: 'Produce', unit_cost: 1.50, sell_price: 4.49, lead_time_days: 1 },\n  { sku: 'GRK-YGT-PLN', name: 'Greek Yogurt Plain', category: 'Dairy', unit_cost: 0.80, sell_price: 1.99, lead_time_days: 2 }\n];\n\nconst inventoryData = [];\nfor (const store of stores) {\n  for (const sku of skus) {\n    const currentStock = Math.floor(Math.random() * 200);\n    const avgDailySales = Math.floor(Math.random() * 50) + 10;\n    const daysOfStock = Math.round(currentStock / avgDailySales * 10) / 10;\n    const safetyStock = avgDailySales * sku.lead_time_days * 1.5;\n    const reorderPoint = avgDailySales * sku.lead_time_days + safetyStock;\n    const needsReorder = currentStock <= reorderPoint;\n    const reorderQty = needsReorder ? Math.ceil(avgDailySales * 7 - currentStock) : 0;\n    \n    inventoryData.push({\n      store_id: store,\n      sku: sku.sku,\n      product_name: sku.name,\n      category: sku.category,\n      current_stock: currentStock,\n      avg_daily_sales: avgDailySales,\n      days_of_stock: daysOfStock,\n      safety_stock: Math.round(safetyStock),\n      reorder_point: Math.round(reorderPoint),\n      needs_reorder: needsReorder,\n      reorder_quantity: reorderQty,\n      lead_time_days: sku.lead_time_days,\n      unit_cost: sku.unit_cost,\n      reorder_value: Math.round(reorderQty * sku.unit_cost * 100) / 100,\n      urgency: daysOfStock < 1 ? 'CRITICAL' : daysOfStock < 2 ? 'HIGH' : needsReorder ? 'MEDIUM' : 'OK'\n    });\n  }\n}\n\nconst itemsNeedingReorder = inventoryData.filter(i => i.needs_reorder);\nconst criticalItems = inventoryData.filter(i => i.urgency === 'CRITICAL');\n\nreturn [{\n  json: {\n    scan_timestamp: new Date().toISOString(),\n    total_skus_checked: inventoryData.length,\n    items_needing_reorder: itemsNeedingReorder.length,\n    critical_items: criticalItems.length,\n    total_reorder_value: inventoryData.reduce((sum, i) => sum + i.reorder_value, 0),\n    inventory: inventoryData,\n    reorder_items: itemsNeedingReorder,\n    critical_items_list: criticalItems\n  }\n}];"
+      },
+      "id": "fetch-inventory",
+      "name": "Fetch & Analyze Inventory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openweathermap.org/data/2.5/forecast",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "q", "value": "New York,US" },
+            { "name": "cnt", "value": "7" },
+            { "name": "appid", "value": "YOUR_OPENWEATHER_KEY" }
+          ]
+        },
+        "options": { "ignore404": true }
+      },
+      "id": "weather-forecast",
+      "name": "Weather Forecast (7 days)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 500]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are an AI inventory management specialist for a premium grocery chain.\n\nINVENTORY SUMMARY:\n- Total SKUs checked: {{ $('Fetch & Analyze Inventory').item.json.total_skus_checked }}\n- Items needing reorder: {{ $('Fetch & Analyze Inventory').item.json.items_needing_reorder }}\n- Critical (< 1 day stock): {{ $('Fetch & Analyze Inventory').item.json.critical_items }}\n- Total reorder value: ${{ $('Fetch & Analyze Inventory').item.json.total_reorder_value }}\n\nCRITICAL ITEMS:\n{{ JSON.stringify($('Fetch & Analyze Inventory').item.json.critical_items_list, null, 2) }}\n\nREORDER ITEMS:\n{{ JSON.stringify($('Fetch & Analyze Inventory').item.json.reorder_items, null, 2) }}\n\nWEATHER DATA: {{ JSON.stringify($input.first().json?.list?.slice(0,3) || 'unavailable') }}\n\nProvide a JSON response:\n{\n  \"REORDER_DECISIONS\": [\n    {\n      \"sku\": \"string\",\n      \"product_name\": \"string\",\n      \"store_id\": \"string\",\n      \"recommended_quantity\": number,\n      \"weather_adjustment\": \"description or null\",\n      \"priority\": \"CRITICAL/HIGH/MEDIUM\",\n      \"estimated_cost\": number,\n      \"action\": \"AUTO_ORDER/REVIEW_REQUIRED\"\n    }\n  ],\n  \"TOTAL_ORDER_VALUE\": number,\n  \"WEATHER_IMPACT_NOTES\": \"how weather affects demand\",\n  \"STOCKOUT_RISK_24H\": [\"list of skus at risk\"],\n  \"EXECUTIVE_SUMMARY\": \"2 sentence summary for store manager\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 2000, "temperature": 0.1 }
+      },
+      "id": "claude-inventory",
+      "name": "Claude Demand Forecast",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 400],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet decisions = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) decisions = JSON.parse(match[0]);\n} catch(e) { decisions = { error: e.message }; }\n\nconst autoOrders = (decisions.REORDER_DECISIONS || []).filter(d => d.action === 'AUTO_ORDER');\nconst reviewRequired = (decisions.REORDER_DECISIONS || []).filter(d => d.action === 'REVIEW_REQUIRED');\n\nreturn [{\n  json: {\n    decisions,\n    auto_orders: autoOrders,\n    review_required: reviewRequired,\n    auto_order_count: autoOrders.length,\n    auto_order_value: autoOrders.reduce((s,o) => s + (o.estimated_cost || 0), 0),\n    scan_timestamp: $('Fetch & Analyze Inventory').item.json.scan_timestamp\n  }\n}];"
+      },
+      "id": "parse-decisions",
+      "name": "Parse Reorder Decisions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst autoOrders = data.auto_orders || [];\nconst poResults = [];\n\nfor (const order of autoOrders) {\n  poResults.push({\n    po_number: 'PO-' + order.sku + '-' + Date.now(),\n    sku: order.sku,\n    product: order.product_name,\n    store: order.store_id,\n    quantity: order.recommended_quantity,\n    estimated_cost: order.estimated_cost,\n    priority: order.priority,\n    created_at: new Date().toISOString(),\n    status: 'SUBMITTED'\n  });\n}\n\nreturn poResults.map(po => ({ json: po }));"
+      },
+      "id": "generate-pos",
+      "name": "Generate Purchase Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Inventory Replenishment Report*\nScan: {{ $('Fetch & Analyze Inventory').item.json.scan_timestamp }}\n\nAuto-orders placed: {{ $('Parse Reorder Decisions').item.json.auto_order_count }}\nAuto-order value: ${{ Math.round($('Parse Reorder Decisions').item.json.auto_order_value * 100)/100 }}\nItems needing review: {{ $('Parse Reorder Decisions').item.json.review_required.length }}\n\n*AI Summary:*\n{{ $('Parse Reorder Decisions').item.json.decisions.EXECUTIVE_SUMMARY }}\n\n*Stockout Risk (24h):*\n{{ $('Parse Reorder Decisions').item.json.decisions.STOCKOUT_RISK_24H?.join(', ') || 'None' }}\n\n*Weather Impact:*\n{{ $('Parse Reorder Decisions').item.json.decisions.WEATHER_IMPACT_NOTES }}",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "inventory-slack",
+      "name": "Inventory Summary to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 440],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    }
+  ],
+  "connections": {
+    "6-Hour Inventory Check": { "main": [[{ "node": "Fetch & Analyze Inventory", "type": "main", "index": 0 }]] },
+    "Fetch & Analyze Inventory": { "main": [[{ "node": "Weather Forecast (7 days)", "type": "main", "index": 0 }]] },
+    "Weather Forecast (7 days)": { "main": [[{ "node": "Claude Demand Forecast", "type": "main", "index": 0 }]] },
+    "Claude Demand Forecast": { "main": [[{ "node": "Parse Reorder Decisions", "type": "main", "index": 0 }]] },
+    "Parse Reorder Decisions": { "main": [[{ "node": "Generate Purchase Orders", "type": "main", "index": 0 }]] },
+    "Generate Purchase Orders": { "main": [[{ "node": "Inventory Summary to Slack", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "retail" }, { "name": "amazon" }, { "name": "inventory" }]
+}

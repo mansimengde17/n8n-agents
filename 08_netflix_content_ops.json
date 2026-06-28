@@ -1,0 +1,154 @@
+{
+  "name": "08 - Netflix Content Ops & Member Re-Engagement Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "hours", "hoursInterval": 24 }] }
+      },
+      "id": "daily-trigger",
+      "name": "Daily Re-Engagement Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 200]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-added",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "content-webhook",
+      "name": "New Content Added Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 440],
+      "webhookId": "netflix-008"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate member engagement database query\nconst members = [\n  { id: 'M001', name: 'Alex Chen', email: 'alex@example.com', last_watched: '2026-06-10', days_inactive: 17, plan: 'Premium', top_genres: ['Thriller', 'Sci-Fi'], top_shows: ['Stranger Things', 'Dark'], watch_time_hours: 142, completion_rate: 0.78 },\n  { id: 'M002', name: 'Jordan Lee', email: 'jordan@example.com', last_watched: '2026-06-05', days_inactive: 22, plan: 'Standard', top_genres: ['Comedy', 'Romance'], top_shows: ['Never Have I Ever', 'Emily in Paris'], watch_time_hours: 89, completion_rate: 0.65 },\n  { id: 'M003', name: 'Sam Rivera', email: 'sam@example.com', last_watched: '2026-05-20', days_inactive: 38, plan: 'Basic', top_genres: ['Documentary', 'Crime'], top_shows: ['Making a Murderer', 'Tiger King'], watch_time_hours: 234, completion_rate: 0.91 }\n];\n\nconst atRiskMembers = members.filter(m => m.days_inactive >= 14);\n\nreturn [{\n  json: {\n    check_timestamp: new Date().toISOString(),\n    total_checked: members.length,\n    at_risk_count: atRiskMembers.length,\n    at_risk_members: atRiskMembers\n  }\n}];"
+      },
+      "id": "fetch-inactive",
+      "name": "Fetch Inactive Members",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 200]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "at_risk_members",
+        "options": {}
+      },
+      "id": "split-members",
+      "name": "Split Per Member",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-haiku-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a Netflix member engagement specialist. Create a personalized re-engagement campaign for this member.\n\nMEMBER PROFILE:\n- Name: {{ $json.name }}\n- Plan: {{ $json.plan }}\n- Days Inactive: {{ $json.days_inactive }}\n- Top Genres: {{ $json.top_genres.join(', ') }}\n- Favorite Shows: {{ $json.top_shows.join(', ') }}\n- Total Watch Time: {{ $json.watch_time_hours }} hours\n- Completion Rate: {{ Math.round($json.completion_rate * 100) }}%\n\nNew content added this week (use these or similar titles in recommendations):\n- The Algorithm (Thriller, 2026)\n- Cosmic Web (Sci-Fi Documentary, 2026)\n- Last Laugh (Comedy Special, 2026)\n- Shadow Protocol (Crime Thriller, 2026)\n\nGenerate JSON:\n{\n  \"SUBJECT_LINE\": \"personalized email subject (max 50 chars)\",\n  \"PREVIEW_TEXT\": \"preview text (max 90 chars)\",\n  \"HERO_RECOMMENDATION\": {\n    \"title\": \"best matching title\",\n    \"reason\": \"why this specifically for them\",\n    \"hook\": \"one sentence that will make them click\"\n  },\n  \"SECONDARY_RECS\": [\n    { \"title\": \"title\", \"genre\": \"genre\", \"one_liner\": \"hook\" },\n    { \"title\": \"title\", \"genre\": \"genre\", \"one_liner\": \"hook\" }\n  ],\n  \"PERSONALIZED_BODY\": \"2-3 sentence personalized email body\",\n  \"CTA_TEXT\": \"call to action button text\",\n  \"THUMBNAIL_STYLE\": \"Action / Emotional / Character / Mystery\",\n  \"URGENCY_ELEMENT\": \"urgency/scarcity element if applicable\",\n  \"PREDICTED_OPEN_RATE\": number,\n  \"SEGMENT_TAG\": \"re-engagement segment label\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 800, "temperature": 0.6 }
+      },
+      "id": "claude-personalize",
+      "name": "Claude Personalization Engine",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [900, 200],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst memberData = $('Split Per Member').item.json;\nlet campaign = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) campaign = JSON.parse(match[0]);\n} catch(e) {}\nreturn [{ json: { ...memberData, campaign } }];"
+      },
+      "id": "parse-campaign",
+      "name": "Parse Campaign",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "fromEmail": "noreply@netflix.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $json.campaign.SUBJECT_LINE || 'We miss you - New shows you will love' }}",
+        "emailFormat": "html",
+        "message": "=<!DOCTYPE html><html><body style='font-family:Arial,sans-serif;background:#141414;color:white;padding:20px;'><div style='max-width:600px;margin:0 auto;'><img src='https://upload.wikimedia.org/wikipedia/commons/0/08/Netflix_2015_logo.svg' width='100' style='margin-bottom:20px;'/><h1 style='color:#E50914;'>{{ $json.campaign.HERO_RECOMMENDATION?.title }}</h1><p style='color:#ccc;font-size:16px;'>{{ $json.campaign.PERSONALIZED_BODY }}</p><p style='color:#888;font-style:italic;'>{{ $json.campaign.HERO_RECOMMENDATION?.hook }}</p><a href='https://netflix.com' style='background:#E50914;color:white;padding:12px 24px;text-decoration:none;border-radius:4px;display:inline-block;margin:20px 0;'>{{ $json.campaign.CTA_TEXT || 'Watch Now' }}</a><h3 style='color:#ccc;'>Also new for you:</h3>{{ ($json.campaign.SECONDARY_RECS || []).map(r => '<p><strong style=\"color:white\">'+r.title+'</strong> - '+r.one_liner+'</p>').join('') }}<p style='color:#666;font-size:12px;margin-top:30px;'>You are receiving this because you have a Netflix account. <a href='#' style='color:#888;'>Unsubscribe</a></p></div></body></html>"
+      },
+      "id": "send-reengagement",
+      "name": "Send Re-Engagement Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1340, 200],
+      "credentials": {
+        "smtp": { "id": "smtp-creds", "name": "SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    content_id: body.content_id || 'C-' + Date.now(),\n    title: body.title || 'New Title',\n    genre: body.genre || 'Drama',\n    description: body.description || '',\n    release_year: body.release_year || 2026,\n    maturity_rating: body.maturity_rating || 'TV-MA',\n    runtime_min: body.runtime_min || 90,\n    cast: body.cast || [],\n    director: body.director || '',\n    tags: body.tags || []\n  }\n}];"
+      },
+      "id": "parse-content",
+      "name": "Parse New Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 440]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-haiku-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a Netflix content metadata specialist. Generate rich metadata for this title.\n\nCONTENT:\nTitle: {{ $json.title }}\nGenre: {{ $json.genre }}\nDescription: {{ $json.description }}\nYear: {{ $json.release_year }}\nRating: {{ $json.maturity_rating }}\nRuntime: {{ $json.runtime_min }} minutes\nCast: {{ $json.cast.join(', ') }}\n\nReturn JSON:\n{\n  \"SYNOPSIS_SHORT\": \"25-word synopsis\",\n  \"SYNOPSIS_MEDIUM\": \"75-word synopsis\",\n  \"MOOD_TAGS\": [\"5 mood descriptors\"],\n  \"AUDIENCE_SEGMENTS\": [\"who will love this\"],\n  \"THUMBNAIL_CONCEPTS\": [\"3 thumbnail visual concepts\"],\n  \"SIMILAR_TITLES\": [\"5 comparable titles on Netflix\"],\n  \"SEARCH_KEYWORDS\": [\"10 search terms\"],\n  \"CONTENT_WARNINGS\": [\"specific warnings beyond rating\"],\n  \"BINGE_POTENTIAL\": 1-10,\n  \"RECOMMENDED_FOR\": \"time of day / context\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 800, "temperature": 0.4 }
+      },
+      "id": "claude-metadata",
+      "name": "Claude Metadata Enrichment",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 440],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ content_id: $('Parse New Content').item.json.content_id, status: 'enriched', metadata_generated: true }) }}"
+      },
+      "id": "content-response",
+      "name": "Content Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 440]
+    }
+  ],
+  "connections": {
+    "Daily Re-Engagement Check": { "main": [[{ "node": "Fetch Inactive Members", "type": "main", "index": 0 }]] },
+    "Fetch Inactive Members": { "main": [[{ "node": "Split Per Member", "type": "main", "index": 0 }]] },
+    "Split Per Member": { "main": [[{ "node": "Claude Personalization Engine", "type": "main", "index": 0 }]] },
+    "Claude Personalization Engine": { "main": [[{ "node": "Parse Campaign", "type": "main", "index": 0 }]] },
+    "Parse Campaign": { "main": [[{ "node": "Send Re-Engagement Email", "type": "main", "index": 0 }]] },
+    "New Content Added Webhook": { "main": [[{ "node": "Parse New Content", "type": "main", "index": 0 }]] },
+    "Parse New Content": { "main": [[{ "node": "Claude Metadata Enrichment", "type": "main", "index": 0 }]] },
+    "Claude Metadata Enrichment": { "main": [[{ "node": "Content Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "netflix" }, { "name": "content-ops" }, { "name": "personalization" }]
+}

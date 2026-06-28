@@ -1,0 +1,64 @@
+{
+  "name": "17 - Insurance Claims Processing & Fraud Detection Agent",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "insurance-claim", "responseMode": "responseNode" },
+      "id": "claim-webhook", "name": "Claims Webhook",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [240, 300],
+      "webhookId": "insurance-017"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{ json: { claim_id: 'CLM-' + Date.now(), policy_number: body.policy_number || 'POL-001', claimant_name: body.claimant_name || '', claimant_email: body.claimant_email || '', claim_type: body.claim_type || 'auto', incident_date: body.incident_date || '', description: body.description || '', claimed_amount: body.claimed_amount || 0, supporting_docs: body.supporting_docs || [], previous_claims: body.previous_claims || 0, policy_start_date: body.policy_start_date || '', coverage_limit: body.coverage_limit || 50000, submitted_at: new Date().toISOString() } }];"
+      },
+      "id": "parse-claim", "name": "Parse Claim",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are an expert insurance claims adjuster and fraud analyst. Process this claim.\n\nCLAIM: {{ $json.claim_id }}\nType: {{ $json.claim_type }}\nClaimant: {{ $json.claimant_name }}\nPolicy: {{ $json.policy_number }} (Started: {{ $json.policy_start_date }})\nIncident Date: {{ $json.incident_date }}\nClaimed Amount: ${{ $json.claimed_amount }}\nCoverage Limit: ${{ $json.coverage_limit }}\nPrevious Claims: {{ $json.previous_claims }}\nDocuments Provided: {{ $json.supporting_docs.length }}\n\nDescription:\n{{ $json.description }}\n\nReturn JSON:\n{\n  \"FRAUD_RISK_SCORE\": 0-100,\n  \"FRAUD_INDICATORS\": [\"specific red flags if any\"],\n  \"CLAIM_VALIDITY\": \"VALID / SUSPICIOUS / LIKELY_FRAUD / NEEDS_INVESTIGATION\",\n  \"RECOMMENDED_PAYOUT\": number,\n  \"PAYOUT_JUSTIFICATION\": \"reason for payout amount\",\n  \"AUTO_APPROVABLE\": true/false,\n  \"INVESTIGATION_REQUIRED\": true/false,\n  \"INVESTIGATION_REASONS\": [\"specific reasons if investigation needed\"],\n  \"MISSING_DOCUMENTS\": [\"documents needed before processing\"],\n  \"PROCESSING_DECISION\": \"AUTO_APPROVE / MANUAL_REVIEW / INVESTIGATE / DENY\",\n  \"CLAIMANT_RESPONSE\": \"professional response to send to claimant\",\n  \"ADJUSTER_NOTES\": \"internal notes for human adjuster if escalated\",\n  \"ESTIMATED_PROCESSING_DAYS\": number\n}" }] },
+        "options": { "maxTokens": 1500, "temperature": 0.1 }
+      },
+      "id": "claude-claims", "name": "Claude Claims Adjuster",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet decision = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) decision = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Parse Claim').item.json), decision, auto_approved: decision.PROCESSING_DECISION === 'AUTO_APPROVE' } }];"
+      },
+      "id": "parse-decision", "name": "Parse Claims Decision",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "claims@insurance.com",
+        "toEmail": "={{ $json.claimant_email }}",
+        "subject": "=Claim {{ $json.claim_id }} Update",
+        "emailFormat": "html",
+        "message": "=<p>Dear {{ $json.claimant_name }},</p><p>{{ $json.decision.CLAIMANT_RESPONSE }}</p><p>Claim ID: {{ $json.claim_id }}<br>Processing Time: {{ $json.decision.ESTIMATED_PROCESSING_DAYS }} business days</p><p>Regards,<br>Claims Department</p>"
+      },
+      "id": "claim-response", "name": "Send Claim Response",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ claim_id: $json.claim_id, decision: $json.decision?.PROCESSING_DECISION, fraud_score: $json.decision?.FRAUD_RISK_SCORE, recommended_payout: $json.decision?.RECOMMENDED_PAYOUT, auto_approved: $json.auto_approved }) }}"
+      },
+      "id": "claims-webhook-response", "name": "Claims Response",
+      "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1, "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Claims Webhook": { "main": [[{ "node": "Parse Claim", "type": "main", "index": 0 }]] },
+    "Parse Claim": { "main": [[{ "node": "Claude Claims Adjuster", "type": "main", "index": 0 }]] },
+    "Claude Claims Adjuster": { "main": [[{ "node": "Parse Claims Decision", "type": "main", "index": 0 }]] },
+    "Parse Claims Decision": { "main": [[{ "node": "Send Claim Response", "type": "main", "index": 0 }]] },
+    "Send Claim Response": { "main": [[{ "node": "Claims Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "insurance" }, { "name": "claims" }, { "name": "fraud-detection" }]
+}

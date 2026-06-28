@@ -1,0 +1,213 @@
+{
+  "name": "01 - Construction Site Safety & Scheduling Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "construction-safety-event",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Site Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "construction-safety-001"
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $input.first().json;\nconst body = event.body || event;\n\nconst eventType = body.event_type || 'unknown';\nconst severity = body.severity || 'low';\nconst location = body.location || 'Unknown Zone';\nconst timestamp = new Date().toISOString();\nconst cameraId = body.camera_id || 'CAM-001';\nconst imageBase64 = body.image_base64 || null;\n\nreturn [{\n  json: {\n    event_type: eventType,\n    severity: severity,\n    location: location,\n    timestamp: timestamp,\n    camera_id: cameraId,\n    image_base64: imageBase64,\n    site_id: body.site_id || 'SITE-001',\n    worker_count: body.worker_count || 0,\n    raw: body\n  }\n}];"
+      },
+      "id": "parse-event",
+      "name": "Parse & Enrich Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-severity",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "high",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "severity-router",
+      "name": "Severity Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a construction site safety AI. Analyze this incident:\n\nEvent Type: {{ $json.event_type }}\nLocation: {{ $json.location }}\nSeverity: {{ $json.severity }}\nSite ID: {{ $json.site_id }}\nTimestamp: {{ $json.timestamp }}\nWorker Count: {{ $json.worker_count }}\n\nProvide:\n1. INCIDENT_SUMMARY: One sentence summary\n2. ROOT_CAUSE: Most likely cause\n3. IMMEDIATE_ACTION: What must be done in next 5 minutes\n4. OSHA_VIOLATION: Yes/No and regulation number if yes\n5. RESCHEDULING_NEEDED: Yes/No\n6. AFFECTED_TASKS: Which construction tasks must be paused\n7. SEVERITY_CONFIRMED: Critical/High/Medium/Low\n\nFormat as JSON."
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 1000,
+          "temperature": 0.1
+        }
+      },
+      "id": "claude-safety-analysis",
+      "name": "Claude Safety Analysis",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [900, 200],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const analysis = $input.first().json;\nlet parsed = {};\ntry {\n  const text = analysis.content?.[0]?.text || analysis.text || JSON.stringify(analysis);\n  const jsonMatch = text.match(/\\{[\\s\\S]*\\}/);\n  if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);\n} catch(e) { parsed = { error: e.message }; }\n\nreturn [{ json: { ...analysis, parsed_analysis: parsed } }];"
+      },
+      "id": "parse-claude-response",
+      "name": "Parse Claude Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*CONSTRUCTION SAFETY ALERT*\n\nSite: {{ $json.site_id }} | Zone: {{ $json.location }}\nIncident: {{ $json.event_type }} | Severity: {{ $json.severity.toUpperCase() }}\nTime: {{ $json.timestamp }}\n\n*AI Analysis:*\n{{ $json.parsed_analysis.INCIDENT_SUMMARY }}\n\n*Immediate Action Required:*\n{{ $json.parsed_analysis.IMMEDIATE_ACTION }}\n\nOSHA Violation: {{ $json.parsed_analysis.OSHA_VIOLATION }}\nRescheduling Needed: {{ $json.parsed_analysis.RESCHEDULING_NEEDED }}",
+        "otherOptions": {
+          "mrkdwn": true
+        }
+      },
+      "id": "slack-alert-high",
+      "name": "Slack Critical Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 100],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.procore.com/rest/v1.0/incidents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "incident_type", "value": "={{ $json.event_type }}" },
+            { "name": "location", "value": "={{ $json.location }}" },
+            { "name": "severity", "value": "={{ $json.severity }}" },
+            { "name": "description", "value": "={{ $json.parsed_analysis?.INCIDENT_SUMMARY || $json.event_type }}" },
+            { "name": "created_at", "value": "={{ $json.timestamp }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "procore-log",
+      "name": "Log to Procore",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 260]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Safety Incidents",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Site ID": "={{ $json.site_id }}",
+            "Event Type": "={{ $json.event_type }}",
+            "Severity": "={{ $json.severity }}",
+            "Location": "={{ $json.location }}",
+            "Timestamp": "={{ $json.timestamp }}",
+            "AI Summary": "={{ $json.parsed_analysis?.INCIDENT_SUMMARY || '' }}",
+            "OSHA Violation": "={{ $json.parsed_analysis?.OSHA_VIOLATION || 'No' }}",
+            "Status": "Open"
+          }
+        }
+      },
+      "id": "airtable-incident",
+      "name": "Airtable Incident Log",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [1340, 420],
+      "credentials": {
+        "airtableTokenApi": { "id": "airtable-creds", "name": "Airtable" }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Site Event Logged (Low/Medium Severity)*\nSite: {{ $json.site_id }} | {{ $json.event_type }} at {{ $json.location }}\nStatus: Logged to Airtable. No immediate action required.",
+        "otherOptions": {}
+      },
+      "id": "slack-low-alert",
+      "name": "Slack Low Priority Log",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [900, 440],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'processed', event_id: $json.site_id + '_' + Date.now(), severity: $json.severity }) }}"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "Site Event Webhook": { "main": [[{ "node": "Parse & Enrich Event", "type": "main", "index": 0 }]] },
+    "Parse & Enrich Event": { "main": [[{ "node": "Severity Router", "type": "main", "index": 0 }]] },
+    "Severity Router": {
+      "main": [
+        [{ "node": "Claude Safety Analysis", "type": "main", "index": 0 }],
+        [{ "node": "Slack Low Priority Log", "type": "main", "index": 0 }]
+      ]
+    },
+    "Claude Safety Analysis": { "main": [[{ "node": "Parse Claude Response", "type": "main", "index": 0 }]] },
+    "Parse Claude Response": {
+      "main": [[
+        { "node": "Slack Critical Alert", "type": "main", "index": 0 },
+        { "node": "Log to Procore", "type": "main", "index": 0 },
+        { "node": "Airtable Incident Log", "type": "main", "index": 0 }
+      ]]
+    },
+    "Slack Critical Alert": { "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]] },
+    "Slack Low Priority Log": { "main": [[{ "node": "Airtable Incident Log", "type": "main", "index": 0 }]] },
+    "Airtable Incident Log": { "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "construction" }, { "name": "safety" }, { "name": "production" }]
+}

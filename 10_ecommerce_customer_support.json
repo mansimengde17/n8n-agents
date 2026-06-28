@@ -1,0 +1,129 @@
+{
+  "name": "10 - E-Commerce AI Customer Support Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-ticket",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ticket-webhook",
+      "name": "Support Ticket Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "ecomm-010"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    ticket_id: 'TKT-' + Date.now(),\n    customer_name: body.customer_name || 'Valued Customer',\n    customer_email: body.customer_email || '',\n    customer_id: body.customer_id || 'CUST-001',\n    order_id: body.order_id || null,\n    message: body.message || '',\n    channel: body.channel || 'email',\n    created_at: new Date().toISOString(),\n    order_history: body.order_history || [],\n    account_tier: body.account_tier || 'standard',\n    previous_tickets: body.previous_tickets || 0\n  }\n}];"
+      },
+      "id": "parse-ticket",
+      "name": "Parse Support Ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are an expert e-commerce customer support AI. Classify and respond to this support ticket.\n\nCUSTOMER: {{ $json.customer_name }} ({{ $json.account_tier }} tier)\nORDER ID: {{ $json.order_id || 'Not specified' }}\nCHANNEL: {{ $json.channel }}\nPREVIOUS TICKETS: {{ $json.previous_tickets }}\n\nCUSTOMER MESSAGE:\n{{ $json.message }}\n\nORDER HISTORY: {{ JSON.stringify($json.order_history) }}\n\nReturn JSON:\n{\n  \"INTENT\": \"return/refund/tracking/product_question/complaint/billing/damaged_item/other\",\n  \"SENTIMENT\": \"positive/neutral/negative/angry\",\n  \"PRIORITY\": \"urgent/high/medium/low\",\n  \"AUTO_RESOLVABLE\": true/false,\n  \"RESOLUTION_TYPE\": \"refund/replacement/tracking_info/information/escalate_human\",\n  \"CUSTOMER_RESPONSE\": \"full professional response to send to customer\",\n  \"INTERNAL_NOTES\": \"notes for support team if escalating\",\n  \"SUGGESTED_ACTIONS\": [\"backend actions to take: issue_refund, send_tracking, etc.\"],\n  \"ESCALATE_TO_HUMAN\": true/false,\n  \"ESCALATION_REASON\": \"reason if escalating\",\n  \"CSAT_RISK\": \"high/medium/low\",\n  \"RESPONSE_TONE\": \"empathetic/informative/apologetic/solution-focused\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1200, "temperature": 0.2 }
+      },
+      "id": "claude-support",
+      "name": "Claude Support Agent",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet resolution = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) resolution = JSON.parse(match[0]);\n} catch(e) {}\nreturn [{ json: { ...($('Parse Support Ticket').item.json), resolution, escalate: resolution.ESCALATE_TO_HUMAN } }];"
+      },
+      "id": "parse-resolution",
+      "name": "Parse Resolution",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "support@store.com",
+        "toEmail": "={{ $json.customer_email }}",
+        "subject": "=Re: Your Support Request [{{ $json.ticket_id }}]",
+        "emailFormat": "html",
+        "message": "=<p>Dear {{ $json.customer_name }},</p><p>{{ $json.resolution.CUSTOMER_RESPONSE }}</p><p>Ticket ID: {{ $json.ticket_id }}</p><p>Best regards,<br>Customer Support Team</p>"
+      },
+      "id": "send-response",
+      "name": "Send Customer Response",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1120, 200],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Escalated Support Ticket: {{ $json.ticket_id }}*\nCustomer: {{ $json.customer_name }} ({{ $json.account_tier }})\nIntent: {{ $json.resolution.INTENT }} | Priority: {{ $json.resolution.PRIORITY }}\nSentiment: {{ $json.resolution.SENTIMENT }} | CSAT Risk: {{ $json.resolution.CSAT_RISK }}\n\n*Customer Message:* {{ $json.message }}\n*Escalation Reason:* {{ $json.resolution.ESCALATION_REASON }}\n*Internal Notes:* {{ $json.resolution.INTERNAL_NOTES }}",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "escalate-human",
+      "name": "Escalate to Human Agent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1120, 440],
+      "credentials": { "slackApi": { "id": "slack-creds", "name": "Slack API" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.escalate }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true" } }]
+        }
+      },
+      "id": "escalation-check",
+      "name": "Needs Human?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ticket_id: $json.ticket_id, intent: $json.resolution?.INTENT, priority: $json.resolution?.PRIORITY, auto_resolved: !$json.escalate, response_sent: true }) }}"
+      },
+      "id": "ticket-response",
+      "name": "Ticket Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Support Ticket Webhook": { "main": [[{ "node": "Parse Support Ticket", "type": "main", "index": 0 }]] },
+    "Parse Support Ticket": { "main": [[{ "node": "Claude Support Agent", "type": "main", "index": 0 }]] },
+    "Claude Support Agent": { "main": [[{ "node": "Parse Resolution", "type": "main", "index": 0 }]] },
+    "Parse Resolution": { "main": [[{ "node": "Needs Human?", "type": "main", "index": 0 }]] },
+    "Needs Human?": {
+      "main": [
+        [{ "node": "Escalate to Human Agent", "type": "main", "index": 0 }],
+        [{ "node": "Send Customer Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Customer Response": { "main": [[{ "node": "Ticket Response", "type": "main", "index": 0 }]] },
+    "Escalate to Human Agent": { "main": [[{ "node": "Ticket Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ecommerce" }, { "name": "customer-support" }, { "name": "automation" }]
+}

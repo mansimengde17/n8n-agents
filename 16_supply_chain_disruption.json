@@ -1,0 +1,53 @@
+{
+  "name": "16 - Supply Chain Disruption Monitoring & Response Agent",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "hours", "hoursInterval": 4 }] } },
+      "id": "supply-schedule", "name": "Supply Chain Monitor",
+      "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1, "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const suppliers = [\n  { id: 'SUP-001', name: 'Acme Electronics', country: 'Taiwan', category: 'Components', lead_time_days: 45, current_stock_days: 12, on_time_rate: 0.94, risk_score: 3 },\n  { id: 'SUP-002', name: 'Global Plastics Ltd', country: 'China', category: 'Raw Materials', lead_time_days: 30, current_stock_days: 8, on_time_rate: 0.87, risk_score: 6 },\n  { id: 'SUP-003', name: 'Swift Logistics', country: 'USA', category: 'Shipping', lead_time_days: 5, current_stock_days: null, on_time_rate: 0.91, risk_score: 4 },\n  { id: 'SUP-004', name: 'Metal Works Co', country: 'Germany', category: 'Metal Parts', lead_time_days: 21, current_stock_days: 35, on_time_rate: 0.98, risk_score: 2 }\n];\nconst disruptions = [\n  { type: 'weather', severity: 'high', affected_region: 'Taiwan Strait', description: 'Typhoon warning disrupting shipping lanes', impact_days: 7 },\n  { type: 'political', severity: 'medium', affected_region: 'China', description: 'New export restrictions on electronics components', impact_days: 30 }\n];\nconst affectedSuppliers = suppliers.filter(s => disruptions.some(d => s.country === 'Taiwan' && d.affected_region.includes('Taiwan') || s.country === 'China' && d.affected_region.includes('China')));\nreturn [{ json: { scan_time: new Date().toISOString(), all_suppliers: suppliers, disruptions, affected_suppliers: affectedSuppliers, critical_suppliers: suppliers.filter(s => s.current_stock_days && s.current_stock_days < 14) } }];"
+      },
+      "id": "check-supply", "name": "Check Supply Chain Status",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are a supply chain risk management AI. Analyze current disruptions and recommend responses.\n\nSCAN TIME: {{ $json.scan_time }}\n\nACTIVE DISRUPTIONS:\n{{ JSON.stringify($json.disruptions, null, 2) }}\n\nAFFECTED SUPPLIERS:\n{{ JSON.stringify($json.affected_suppliers, null, 2) }}\n\nCRITICAL STOCK LEVELS (< 14 days):\n{{ JSON.stringify($json.critical_suppliers, null, 2) }}\n\nALL SUPPLIERS:\n{{ JSON.stringify($json.all_suppliers, null, 2) }}\n\nReturn JSON:\n{\n  \"OVERALL_RISK_LEVEL\": \"CRITICAL/HIGH/MEDIUM/LOW\",\n  \"FINANCIAL_EXPOSURE_USD\": number,\n  \"SUPPLIER_ACTIONS\": [\n    {\n      \"supplier_id\": \"string\",\n      \"risk_assessment\": \"text\",\n      \"recommended_action\": \"accelerate_order/find_alternate/buffer_stock/monitor\",\n      \"urgency\": \"immediate/this_week/this_month\",\n      \"estimated_cost_impact\": number\n    }\n  ],\n  \"ALTERNATIVE_SUPPLIERS\": [\"suggestions for each disrupted category\"],\n  \"CUSTOMER_COMMUNICATION\": \"draft communication if delivery delays likely\",\n  \"EXECUTIVE_BRIEF\": \"3 sentence brief for COO\",\n  \"IMMEDIATE_ACTIONS\": [\"top 3 things to do in next 24 hours\"],\n  \"30_DAY_OUTLOOK\": \"supply chain risk forecast\"\n}" }] },
+        "options": { "maxTokens": 2000, "temperature": 0.2 }
+      },
+      "id": "claude-supply", "name": "Claude Supply Chain Analyst",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet analysis = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) analysis = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Check Supply Chain Status').item.json), analysis } }];"
+      },
+      "id": "parse-supply", "name": "Parse Supply Analysis",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Supply Chain Alert: {{ $json.analysis.OVERALL_RISK_LEVEL }}*\nScan: {{ $json.scan_time }}\nDisruptions: {{ $json.disruptions.length }} | Affected Suppliers: {{ $json.affected_suppliers.length }}\nFinancial Exposure: ${{ $json.analysis.FINANCIAL_EXPOSURE_USD?.toLocaleString() }}\n\n*COO Brief:*\n{{ $json.analysis.EXECUTIVE_BRIEF }}\n\n*Immediate Actions:*\n{{ $json.analysis.IMMEDIATE_ACTIONS?.map((a,i)=>(i+1)+'. '+a).join('\\n') }}\n\n*30-Day Outlook:*\n{{ $json.analysis['30_DAY_OUTLOOK'] }}",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "supply-alert", "name": "Supply Chain Alert",
+      "type": "n8n-nodes-base.slack", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "slackApi": { "id": "slack-creds", "name": "Slack API" } }
+    }
+  ],
+  "connections": {
+    "Supply Chain Monitor": { "main": [[{ "node": "Check Supply Chain Status", "type": "main", "index": 0 }]] },
+    "Check Supply Chain Status": { "main": [[{ "node": "Claude Supply Chain Analyst", "type": "main", "index": 0 }]] },
+    "Claude Supply Chain Analyst": { "main": [[{ "node": "Parse Supply Analysis", "type": "main", "index": 0 }]] },
+    "Parse Supply Analysis": { "main": [[{ "node": "Supply Chain Alert", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "supply-chain" }, { "name": "logistics" }, { "name": "risk" }]
+}

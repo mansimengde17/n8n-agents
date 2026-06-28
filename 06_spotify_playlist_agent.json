@@ -1,0 +1,116 @@
+{
+  "name": "06 - Spotify Music Personalization & Playlist Generation Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spotify-listening-event",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "listening-webhook",
+      "name": "Listening Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "spotify-006"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst userId = body.user_id || 'user_001';\nconst eventType = body.event_type || 'track_end';\nconst trackId = body.track_id || '';\nconst trackName = body.track_name || 'Unknown Track';\nconst artistName = body.artist_name || 'Unknown Artist';\nconst skipped = body.skipped || false;\nconst listenPercent = body.listen_percent || 100;\nconst timeOfDay = new Date().getHours();\nconst dayOfWeek = new Date().toLocaleDateString('en-US', {weekday: 'long'});\n\nconst context = timeOfDay < 9 ? 'morning_commute' :\n  timeOfDay < 12 ? 'work_focus' :\n  timeOfDay < 14 ? 'lunch' :\n  timeOfDay < 18 ? 'afternoon_work' :\n  timeOfDay < 21 ? 'evening_wind_down' : 'late_night';\n\n// Simulated user taste profile from history\nconst tasteProfile = body.taste_profile || {\n  top_genres: ['indie pop', 'alternative', 'lo-fi'],\n  avg_energy: 0.62,\n  avg_valence: 0.55,\n  avg_tempo: 118,\n  avg_danceability: 0.58,\n  top_artists: ['Tame Impala', 'Bon Iver', 'Mac DeMarco'],\n  skip_rate: 0.18,\n  recent_skips: body.recent_skips || []\n};\n\nreturn [{\n  json: {\n    user_id: userId,\n    event_type: eventType,\n    current_track: { id: trackId, name: trackName, artist: artistName },\n    skipped: skipped,\n    listen_percent: listenPercent,\n    time_of_day: timeOfDay,\n    day_of_week: dayOfWeek,\n    context: context,\n    taste_profile: tasteProfile,\n    playlist_request: body.generate_playlist || true,\n    request_id: 'SPT-' + Date.now()\n  }\n}];"
+      },
+      "id": "parse-event",
+      "name": "Parse Listening Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-haiku-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a music recommendation AI with deep understanding of audio features and listener psychology.\n\nUSER LISTENING CONTEXT:\n- User ID: {{ $json.user_id }}\n- Current Time Context: {{ $json.context }} ({{ $json.time_of_day }}:00 on {{ $json.day_of_week }})\n- Current Track: {{ $json.current_track.name }} by {{ $json.current_track.artist }}\n- Skipped: {{ $json.skipped }} (listened {{ $json.listen_percent }}%)\n\nTASTE PROFILE:\n- Top Genres: {{ $json.taste_profile.top_genres.join(', ') }}\n- Avg Energy: {{ $json.taste_profile.avg_energy }} (0-1 scale)\n- Avg Valence (happiness): {{ $json.taste_profile.avg_valence }}\n- Avg Tempo: {{ $json.taste_profile.avg_tempo }} BPM\n- Avg Danceability: {{ $json.taste_profile.avg_danceability }}\n- Favorite Artists: {{ $json.taste_profile.top_artists.join(', ') }}\n- Skip Rate: {{ $json.taste_profile.skip_rate }}\n\nGenerate a personalized playlist recommendation in JSON:\n{\n  \"PLAYLIST_NAME\": \"creative contextual name\",\n  \"PLAYLIST_DESCRIPTION\": \"short description matching the vibe\",\n  \"CONTEXT_RATIONALE\": \"why this playlist fits the current moment\",\n  \"TARGET_AUDIO_FEATURES\": {\n    \"energy\": number,\n    \"valence\": number,\n    \"tempo_bpm\": number,\n    \"danceability\": number,\n    \"acousticness\": number\n  },\n  \"SEARCH_QUERIES\": [\n    \"spotify search query 1\",\n    \"spotify search query 2\",\n    \"spotify search query 3\",\n    \"spotify search query 4\",\n    \"spotify search query 5\"\n  ],\n  \"SEED_ARTISTS\": [\"artist1\", \"artist2\", \"artist3\"],\n  \"SEED_GENRES\": [\"genre1\", \"genre2\"],\n  \"AVOID_IF_SKIPPED\": true/false,\n  \"ESTIMATED_LISTEN_DURATION_MIN\": number,\n  \"MOOD_TAGS\": [\"tag1\", \"tag2\", \"tag3\"]\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1000, "temperature": 0.7 }
+      },
+      "id": "claude-recommender",
+      "name": "Claude Music Recommender",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet recommendation = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) recommendation = JSON.parse(match[0]);\n} catch(e) {}\nreturn [{ json: { ...recommendation, user_id: $('Parse Listening Event').item.json.user_id, request_id: $('Parse Listening Event').item.json.request_id } }];"
+      },
+      "id": "parse-rec",
+      "name": "Parse Recommendation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.spotify.com/v1/recommendations",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "seed_genres", "value": "={{ $json.SEED_GENRES?.join(',') || 'indie,pop' }}" },
+            { "name": "seed_artists", "value": "={{ ($json.SEED_ARTISTS || []).slice(0,2).join(',') }}" },
+            { "name": "target_energy", "value": "={{ $json.TARGET_AUDIO_FEATURES?.energy || 0.6 }}" },
+            { "name": "target_valence", "value": "={{ $json.TARGET_AUDIO_FEATURES?.valence || 0.55 }}" },
+            { "name": "target_tempo", "value": "={{ $json.TARGET_AUDIO_FEATURES?.tempo_bpm || 118 }}" },
+            { "name": "limit", "value": "20" }
+          ]
+        },
+        "options": { "ignore404": true }
+      },
+      "id": "spotify-recs",
+      "name": "Spotify Recommendations API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const spotifyData = $input.first().json;\nconst recommendation = $('Parse Recommendation').item.json;\nconst tracks = spotifyData.tracks || [];\n\nconst playlist = {\n  name: recommendation.PLAYLIST_NAME || 'Your Mix',\n  description: recommendation.PLAYLIST_DESCRIPTION || 'Personalized for you',\n  tracks: tracks.map(t => ({\n    id: t.id,\n    name: t.name,\n    artist: t.artists?.[0]?.name,\n    album: t.album?.name,\n    preview_url: t.preview_url,\n    duration_ms: t.duration_ms\n  })),\n  track_count: tracks.length,\n  mood_tags: recommendation.MOOD_TAGS || [],\n  context_rationale: recommendation.CONTEXT_RATIONALE,\n  estimated_duration_min: recommendation.ESTIMATED_LISTEN_DURATION_MIN || 60,\n  user_id: recommendation.user_id,\n  created_at: new Date().toISOString()\n};\n\nreturn [{ json: playlist }];"
+      },
+      "id": "build-playlist",
+      "name": "Build Final Playlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "playlist-response",
+      "name": "Return Playlist",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 200]
+    }
+  ],
+  "connections": {
+    "Listening Event Webhook": { "main": [[{ "node": "Parse Listening Event", "type": "main", "index": 0 }]] },
+    "Parse Listening Event": { "main": [[{ "node": "Claude Music Recommender", "type": "main", "index": 0 }]] },
+    "Claude Music Recommender": { "main": [[{ "node": "Parse Recommendation", "type": "main", "index": 0 }]] },
+    "Parse Recommendation": { "main": [[{ "node": "Spotify Recommendations API", "type": "main", "index": 0 }]] },
+    "Spotify Recommendations API": { "main": [[{ "node": "Build Final Playlist", "type": "main", "index": 0 }]] },
+    "Build Final Playlist": { "main": [[{ "node": "Return Playlist", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "spotify" }, { "name": "music" }, { "name": "personalization" }]
+}

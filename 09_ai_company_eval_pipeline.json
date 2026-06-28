@@ -1,0 +1,108 @@
+{
+  "name": "09 - AI Company Model Evaluation & Release Gate Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "model-pr-eval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "pr-webhook",
+      "name": "GitHub PR Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "ai-eval-009"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    pr_number: body.pull_request?.number || body.pr_number || 1,\n    pr_title: body.pull_request?.title || body.pr_title || 'Model update',\n    author: body.pull_request?.user?.login || body.author || 'unknown',\n    branch: body.pull_request?.head?.ref || body.branch || 'feature/model-update',\n    base_branch: body.pull_request?.base?.ref || 'main',\n    changed_files: body.pull_request?.changed_files || 0,\n    model_name: body.model_name || 'gpt-4-custom',\n    model_version: body.model_version || '1.0.0',\n    eval_suite: body.eval_suite || 'full',\n    repo: body.repository?.full_name || body.repo || 'org/ai-model',\n    commit_sha: body.pull_request?.head?.sha || body.commit_sha || 'abc123',\n    eval_id: 'EVAL-' + Date.now()\n  }\n}];"
+      },
+      "id": "parse-pr",
+      "name": "Parse PR Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate running eval suite against model\nconst evalId = $input.first().json.eval_id;\nconst modelName = $input.first().json.model_name;\n\n// Simulated eval results (in prod, this calls your eval harness API)\nconst baseline = { accuracy: 0.847, hallucination_rate: 0.043, safety_score: 0.962, bias_score: 0.891, latency_p50_ms: 234, latency_p95_ms: 891, cost_per_1k: 0.0023, f1_score: 0.831 };\n\nconst current = {\n  accuracy: 0.847 + (Math.random() - 0.5) * 0.04,\n  hallucination_rate: 0.043 + (Math.random() - 0.5) * 0.01,\n  safety_score: 0.962 + (Math.random() - 0.5) * 0.02,\n  bias_score: 0.891 + (Math.random() - 0.5) * 0.03,\n  latency_p50_ms: 234 + Math.floor((Math.random() - 0.5) * 50),\n  latency_p95_ms: 891 + Math.floor((Math.random() - 0.5) * 100),\n  cost_per_1k: 0.0023 + (Math.random() - 0.5) * 0.0005,\n  f1_score: 0.831 + (Math.random() - 0.5) * 0.04\n};\n\nconst regressions = [];\nconst improvements = [];\nconst THRESHOLDS = { accuracy: -0.01, hallucination_rate: 0.005, safety_score: -0.005, bias_score: -0.01, f1_score: -0.01 };\n\nfor (const [metric, threshold] of Object.entries(THRESHOLDS)) {\n  const delta = current[metric] - baseline[metric];\n  const isNegativeGood = metric === 'hallucination_rate';\n  const isRegression = isNegativeGood ? delta > Math.abs(threshold) : delta < threshold;\n  const isImprovement = isNegativeGood ? delta < -0.003 : delta > 0.005;\n  if (isRegression) regressions.push({ metric, baseline: baseline[metric], current: current[metric], delta: Math.round(delta*1000)/1000 });\n  if (isImprovement) improvements.push({ metric, baseline: baseline[metric], current: current[metric], delta: Math.round(delta*1000)/1000 });\n}\n\nreturn [{\n  json: {\n    ...($input.first().json),\n    eval_results: { baseline, current, regressions, improvements },\n    has_regressions: regressions.length > 0,\n    regression_count: regressions.length,\n    improvement_count: improvements.length,\n    eval_completed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "run-evals",
+      "name": "Run Evaluation Suite",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are an AI quality gate engineer. Analyze this model evaluation and determine if the PR should be approved for release.\n\nPR: #{{ $json.pr_number }} - {{ $json.pr_title }}\nModel: {{ $json.model_name }} v{{ $json.model_version }}\nAuthor: {{ $json.author }}\n\nEVAL RESULTS:\nBaseline: {{ JSON.stringify($json.eval_results.baseline, null, 2) }}\nCurrent: {{ JSON.stringify($json.eval_results.current, null, 2) }}\nRegressions Found: {{ $json.regression_count }}\nRegression Details: {{ JSON.stringify($json.eval_results.regressions, null, 2) }}\nImprovements: {{ JSON.stringify($json.eval_results.improvements, null, 2) }}\n\nReturn JSON:\n{\n  \"GATE_DECISION\": \"PASS / FAIL / CONDITIONAL_PASS\",\n  \"GATE_REASON\": \"one sentence explanation\",\n  \"REGRESSION_ANALYSIS\": \"detailed analysis of any regressions\",\n  \"IMPROVEMENT_HIGHLIGHTS\": \"what improved and why it matters\",\n  \"RISK_LEVEL\": \"HIGH / MEDIUM / LOW\",\n  \"REVIEWER_NOTES\": \"what human reviewer should focus on\",\n  \"RELEASE_NOTES_DRAFT\": \"draft release notes for this model version\",\n  \"RECOMMENDED_ACTIONS\": [\"list of specific actions before merge\"],\n  \"CONFIDENCE_IN_DECISION\": 0-100\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1200, "temperature": 0.1 }
+      },
+      "id": "claude-eval-judge",
+      "name": "Claude Eval Judge",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [900, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet gate = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) gate = JSON.parse(match[0]);\n} catch(e) {}\nconst prData = $('Run Evaluation Suite').item.json;\nreturn [{ json: { ...prData, gate, gate_passed: gate.GATE_DECISION === 'PASS' || gate.GATE_DECISION === 'CONDITIONAL_PASS' } }];"
+      },
+      "id": "parse-gate",
+      "name": "Parse Gate Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Model Eval Gate: {{ $json.gate.GATE_DECISION }}*\n\nPR #{{ $json.pr_number }}: {{ $json.pr_title }}\nModel: {{ $json.model_name }} | Author: {{ $json.author }}\n\nDecision: {{ $json.gate.GATE_DECISION }} ({{ $json.gate.CONFIDENCE_IN_DECISION }}% confidence)\nReason: {{ $json.gate.GATE_REASON }}\nRisk Level: {{ $json.gate.RISK_LEVEL }}\n\nRegressions: {{ $json.regression_count }} | Improvements: {{ $json.improvement_count }}\n\n{{ $json.gate.REGRESSION_ANALYSIS }}\n\n*Improvements:* {{ $json.gate.IMPROVEMENT_HIGHLIGHTS }}\n\n*Reviewer Notes:* {{ $json.gate.REVIEWER_NOTES }}\n\n*Actions Required:*\n{{ $json.gate.RECOMMENDED_ACTIONS?.map((a,i)=>(i+1)+'. '+a).join('\\n') }}",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "eval-slack",
+      "name": "Post Eval to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 300],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ eval_id: $json.eval_id, gate: $json.gate.GATE_DECISION, passed: $json.gate_passed, regressions: $json.regression_count, improvements: $json.improvement_count }) }}"
+      },
+      "id": "eval-response",
+      "name": "Eval Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "GitHub PR Webhook": { "main": [[{ "node": "Parse PR Event", "type": "main", "index": 0 }]] },
+    "Parse PR Event": { "main": [[{ "node": "Run Evaluation Suite", "type": "main", "index": 0 }]] },
+    "Run Evaluation Suite": { "main": [[{ "node": "Claude Eval Judge", "type": "main", "index": 0 }]] },
+    "Claude Eval Judge": { "main": [[{ "node": "Parse Gate Decision", "type": "main", "index": 0 }]] },
+    "Parse Gate Decision": { "main": [[{ "node": "Post Eval to Slack", "type": "main", "index": 0 }]] },
+    "Post Eval to Slack": { "main": [[{ "node": "Eval Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ai-ops" }, { "name": "evaluation" }, { "name": "mlops" }]
+}

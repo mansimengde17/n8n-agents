@@ -1,0 +1,64 @@
+{
+  "name": "12 - Legal Contract Review & Risk Flagging Agent",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "contract-review", "responseMode": "responseNode" },
+      "id": "contract-webhook", "name": "Contract Review Webhook",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [240, 300],
+      "webhookId": "legal-012"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{ json: { review_id: 'REV-' + Date.now(), contract_text: body.contract_text || '', contract_type: body.contract_type || 'service_agreement', party_name: body.party_name || 'Our Company', counterparty: body.counterparty || 'Vendor', jurisdiction: body.jurisdiction || 'New York, USA', submitted_by: body.submitted_by || 'legal@company.com', submission_time: new Date().toISOString() } }];"
+      },
+      "id": "parse-contract", "name": "Parse Contract",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are an expert commercial attorney AI. Review this contract and identify all risks, favorable terms, and missing standard protections.\n\nCONTRACT TYPE: {{ $json.contract_type }}\nJURISDICTION: {{ $json.jurisdiction }}\nOUR PARTY: {{ $json.party_name }}\nCOUNTERPARTY: {{ $json.counterparty }}\n\nCONTRACT TEXT:\n{{ $json.contract_text }}\n\nReturn JSON:\n{\n  \"RISK_SCORE\": 1-10,\n  \"RECOMMENDED_ACTION\": \"SIGN / NEGOTIATE / REJECT / LEGAL_REVIEW_REQUIRED\",\n  \"HIGH_RISK_CLAUSES\": [{ \"clause\": \"text\", \"risk\": \"description\", \"recommended_change\": \"alternative language\" }],\n  \"FAVORABLE_TERMS\": [\"terms in our favor\"],\n  \"MISSING_PROTECTIONS\": [\"standard clauses that are absent\"],\n  \"INDEMNIFICATION_ANALYSIS\": \"analysis of indemnification scope\",\n  \"LIABILITY_CAP\": \"what is it and is it reasonable\",\n  \"TERMINATION_RIGHTS\": \"summary of termination provisions\",\n  \"IP_OWNERSHIP\": \"who owns IP created under this contract\",\n  \"GOVERNING_LAW\": \"governing law and venue\",\n  \"EXECUTIVE_SUMMARY\": \"3 sentence plain English summary for non-lawyers\",\n  \"NEGOTIATION_PRIORITIES\": [\"top 3 items to negotiate\"],\n  \"ESTIMATED_REVIEW_TIME\": \"hours for full attorney review\"\n}" }] },
+        "options": { "maxTokens": 3000, "temperature": 0 }
+      },
+      "id": "claude-legal", "name": "Claude Legal Reviewer",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet review = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) review = JSON.parse(m[0]); } catch(e) {}\nconst c = $('Parse Contract').item.json;\nconst needsLawyer = review.RISK_SCORE >= 7 || review.RECOMMENDED_ACTION === 'LEGAL_REVIEW_REQUIRED';\nreturn [{ json: { ...c, review, needs_attorney: needsLawyer } }];"
+      },
+      "id": "parse-review", "name": "Parse Legal Review",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "legalops@company.com",
+        "toEmail": "={{ $json.submitted_by }}",
+        "subject": "=Contract Review Complete: Risk Score {{ $json.review.RISK_SCORE }}/10 - {{ $json.review.RECOMMENDED_ACTION }}",
+        "emailFormat": "html",
+        "message": "=<h2>Contract Review Results</h2><p><strong>Contract Type:</strong> {{ $json.contract_type }}<br><strong>Counterparty:</strong> {{ $json.counterparty }}<br><strong>Risk Score:</strong> {{ $json.review.RISK_SCORE }}/10<br><strong>Recommendation:</strong> {{ $json.review.RECOMMENDED_ACTION }}</p><h3>Executive Summary</h3><p>{{ $json.review.EXECUTIVE_SUMMARY }}</p><h3>High Risk Clauses ({{ $json.review.HIGH_RISK_CLAUSES?.length || 0 }})</h3>{{ ($json.review.HIGH_RISK_CLAUSES || []).map(c => '<p><strong>Issue:</strong> '+c.risk+'<br><strong>Fix:</strong> '+c.recommended_change+'</p>').join('') }}<h3>Missing Protections</h3><ul>{{ ($json.review.MISSING_PROTECTIONS || []).map(p => '<li>'+p+'</li>').join('') }}</ul><h3>Negotiation Priorities</h3><ol>{{ ($json.review.NEGOTIATION_PRIORITIES || []).map(p => '<li>'+p+'</li>').join('') }}</ol>"
+      },
+      "id": "send-review", "name": "Send Review Report",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ review_id: $json.review_id, risk_score: $json.review.RISK_SCORE, recommendation: $json.review.RECOMMENDED_ACTION, high_risk_count: $json.review.HIGH_RISK_CLAUSES?.length || 0, needs_attorney: $json.needs_attorney }) }}"
+      },
+      "id": "legal-response", "name": "Legal Response",
+      "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1, "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Contract Review Webhook": { "main": [[{ "node": "Parse Contract", "type": "main", "index": 0 }]] },
+    "Parse Contract": { "main": [[{ "node": "Claude Legal Reviewer", "type": "main", "index": 0 }]] },
+    "Claude Legal Reviewer": { "main": [[{ "node": "Parse Legal Review", "type": "main", "index": 0 }]] },
+    "Parse Legal Review": { "main": [[{ "node": "Send Review Report", "type": "main", "index": 0 }]] },
+    "Send Review Report": { "main": [[{ "node": "Legal Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "legal" }, { "name": "contracts" }, { "name": "risk" }]
+}

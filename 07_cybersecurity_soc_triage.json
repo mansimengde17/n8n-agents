@@ -1,0 +1,189 @@
+{
+  "name": "07 - Cybersecurity SOC Tier-1 Triage Agent (Human in the Loop)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "siem-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "siem-webhook",
+      "name": "SIEM Alert Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "soc-007"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst alert = {\n  alert_id: body.alert_id || 'ALT-' + Date.now(),\n  alert_name: body.alert_name || body.rule_name || 'Unknown Alert',\n  severity: body.severity || 'medium',\n  source_ip: body.source_ip || body.src_ip || '192.168.1.100',\n  dest_ip: body.dest_ip || body.destination_ip || '10.0.0.5',\n  user: body.user || body.username || 'unknown',\n  asset: body.asset || body.host || 'WORKSTATION-01',\n  asset_criticality: body.asset_criticality || 'medium',\n  event_type: body.event_type || body.category || 'network',\n  raw_log: body.raw_log || body.message || '',\n  siem_source: body.siem_source || 'Splunk',\n  timestamp: body.timestamp || new Date().toISOString(),\n  mitre_tactic: body.mitre_tactic || null,\n  mitre_technique: body.mitre_technique || null,\n  alert_count_24h: body.alert_count_24h || 1,\n  similar_alerts_count: body.similar_alerts_count || 0\n};\nreturn [{ json: alert }];"
+      },
+      "id": "parse-alert",
+      "name": "Parse SIEM Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/ip_addresses/{{ $json.source_ip }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": { "ignore404": true }
+      },
+      "id": "virustotal-check",
+      "name": "VirusTotal IP Reputation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.abuseipdb.com/api/v2/check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "ipAddress", "value": "={{ $('Parse SIEM Alert').item.json.source_ip }}" },
+            { "name": "maxAgeInDays", "value": "90" }
+          ]
+        },
+        "options": { "ignore404": true }
+      },
+      "id": "abuseipdb-check",
+      "name": "AbuseIPDB Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "const vtData = $('VirusTotal IP Reputation').item.json;\nconst abuseData = $('AbuseIPDB Check').item.json;\nconst alertData = $('Parse SIEM Alert').item.json;\n\nconst vtMalicious = vtData?.data?.attributes?.last_analysis_stats?.malicious || 0;\nconst vtSuspicious = vtData?.data?.attributes?.last_analysis_stats?.suspicious || 0;\nconst abuseScore = abuseData?.data?.abuseConfidenceScore || 0;\nconst country = vtData?.data?.attributes?.country || abuseData?.data?.countryCode || 'Unknown';\nconst isTorExit = vtData?.data?.attributes?.tags?.includes('tor') || false;\nconst isKnownBad = vtMalicious > 5 || abuseScore > 50;\n\nreturn [{\n  json: {\n    ...alertData,\n    threat_intel: {\n      vt_malicious_votes: vtMalicious,\n      vt_suspicious_votes: vtSuspicious,\n      abuse_confidence_score: abuseScore,\n      country_of_origin: country,\n      is_tor_exit_node: isTorExit,\n      is_known_malicious: isKnownBad,\n      threat_level: isKnownBad ? 'HIGH' : abuseScore > 20 ? 'MEDIUM' : 'LOW'\n    }\n  }\n}];"
+      },
+      "id": "merge-intel",
+      "name": "Merge Threat Intelligence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a senior SOC analyst AI. Triage this security alert and determine the appropriate response.\n\nALERT DETAILS:\n- Alert ID: {{ $json.alert_id }}\n- Alert Name: {{ $json.alert_name }}\n- Severity: {{ $json.severity }}\n- Source IP: {{ $json.source_ip }} (Country: {{ $json.threat_intel.country_of_origin }})\n- Destination IP: {{ $json.dest_ip }}\n- Affected User: {{ $json.user }}\n- Affected Asset: {{ $json.asset }} (Criticality: {{ $json.asset_criticality }})\n- Event Type: {{ $json.event_type }}\n- MITRE Tactic: {{ $json.mitre_tactic || 'Not mapped' }}\n- MITRE Technique: {{ $json.mitre_technique || 'Not mapped' }}\n- Alert Count (24h): {{ $json.alert_count_24h }}\n- Similar Alerts: {{ $json.similar_alerts_count }}\n- Raw Log: {{ $json.raw_log }}\n\nTHREAT INTELLIGENCE:\n- VirusTotal Malicious Votes: {{ $json.threat_intel.vt_malicious_votes }}\n- Abuse Confidence Score: {{ $json.threat_intel.abuse_confidence_score }}%\n- Is Known Malicious: {{ $json.threat_intel.is_known_malicious }}\n- Is Tor Exit Node: {{ $json.threat_intel.is_tor_exit_node }}\n- Threat Level: {{ $json.threat_intel.threat_level }}\n\nProvide JSON response:\n{\n  \"TRIAGE_VERDICT\": \"TRUE_POSITIVE / FALSE_POSITIVE / LIKELY_TP / LIKELY_FP\",\n  \"CONFIDENCE_SCORE\": 0-100,\n  \"ATTACK_CLASSIFICATION\": \"e.g. Brute Force / Data Exfiltration / Lateral Movement / etc\",\n  \"KILL_CHAIN_STAGE\": \"e.g. Reconnaissance / Initial Access / Execution / etc\",\n  \"BUSINESS_IMPACT\": \"description of potential business impact\",\n  \"RECOMMENDED_ACTION\": \"AUTO_BLOCK / ESCALATE_P1 / ESCALATE_P2 / MONITOR / CLOSE_FP\",\n  \"IMMEDIATE_CONTAINMENT\": [\"list of immediate actions if true positive\"],\n  \"EVIDENCE_SUMMARY\": \"3-5 sentence analyst writeup\",\n  \"SIMILAR_INCIDENT_PATTERN\": \"does this match known attack pattern?\",\n  \"ESCALATION_NOTES\": \"what human analyst needs to know\",\n  \"ESTIMATED_DWELL_TIME\": \"how long may attacker have been present\",\n  \"PLAYBOOK_REFERENCE\": \"which IR playbook to use\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1500, "temperature": 0.1 }
+      },
+      "id": "claude-soc",
+      "name": "Claude SOC Analyst",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet triage = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) triage = JSON.parse(match[0]);\n} catch(e) { triage = { error: e.message }; }\n\nconst alertData = $('Merge Threat Intelligence').item.json;\nconst needsHuman = ['ESCALATE_P1', 'ESCALATE_P2'].includes(triage.RECOMMENDED_ACTION);\nconst autoBlock = triage.RECOMMENDED_ACTION === 'AUTO_BLOCK';\n\nreturn [{ json: { ...alertData, triage, needs_human_review: needsHuman, auto_block: autoBlock } }];"
+      },
+      "id": "parse-triage",
+      "name": "Parse Triage Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.needs_human_review }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ]
+        }
+      },
+      "id": "escalation-router",
+      "name": "Escalation Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_SOC_WEBHOOK",
+        "text": "=*SECURITY ESCALATION - {{ $json.triage.RECOMMENDED_ACTION }}*\n\nAlert: {{ $json.alert_name }} ({{ $json.alert_id }})\nVerdict: {{ $json.triage.TRIAGE_VERDICT }} ({{ $json.triage.CONFIDENCE_SCORE }}% confidence)\nAttack Type: {{ $json.triage.ATTACK_CLASSIFICATION }}\nKill Chain: {{ $json.triage.KILL_CHAIN_STAGE }}\n\nSource: {{ $json.source_ip }} ({{ $json.threat_intel.country_of_origin }}) -> {{ $json.dest_ip }}\nUser: {{ $json.user }} | Asset: {{ $json.asset }}\nVT Score: {{ $json.threat_intel.vt_malicious_votes }} malicious | AbuseIPDB: {{ $json.threat_intel.abuse_confidence_score }}%\n\n*Evidence:*\n{{ $json.triage.EVIDENCE_SUMMARY }}\n\n*Immediate Actions:*\n{{ $json.triage.IMMEDIATE_CONTAINMENT?.map((a,i) => (i+1)+'. '+a).join('\\n') }}\n\n*Playbook:* {{ $json.triage.PLAYBOOK_REFERENCE }}\n*Estimated Dwell Time:* {{ $json.triage.ESTIMATED_DWELL_TIME }}\n\n_Human analyst confirmation required before containment actions_",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "escalate-slack",
+      "name": "Escalate to SOC Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1780, 180],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*SOC AUTO-RESOLVED: {{ $json.triage.TRIAGE_VERDICT }}*\nAlert {{ $json.alert_id }}: {{ $json.alert_name }}\nAction: {{ $json.triage.RECOMMENDED_ACTION }}\nReason: {{ $json.triage.EVIDENCE_SUMMARY }}",
+        "otherOptions": {}
+      },
+      "id": "auto-resolve",
+      "name": "Auto-Resolve Log",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1780, 420],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ alert_id: $json.alert_id, verdict: $json.triage.TRIAGE_VERDICT, action: $json.triage.RECOMMENDED_ACTION, confidence: $json.triage.CONFIDENCE_SCORE, escalated: $json.needs_human_review }) }}"
+      },
+      "id": "soc-response",
+      "name": "SOC Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2000, 300]
+    }
+  ],
+  "connections": {
+    "SIEM Alert Webhook": { "main": [[{ "node": "Parse SIEM Alert", "type": "main", "index": 0 }]] },
+    "Parse SIEM Alert": {
+      "main": [[
+        { "node": "VirusTotal IP Reputation", "type": "main", "index": 0 },
+        { "node": "AbuseIPDB Check", "type": "main", "index": 0 }
+      ]]
+    },
+    "VirusTotal IP Reputation": { "main": [[{ "node": "Merge Threat Intelligence", "type": "main", "index": 0 }]] },
+    "AbuseIPDB Check": { "main": [[{ "node": "Merge Threat Intelligence", "type": "main", "index": 0 }]] },
+    "Merge Threat Intelligence": { "main": [[{ "node": "Claude SOC Analyst", "type": "main", "index": 0 }]] },
+    "Claude SOC Analyst": { "main": [[{ "node": "Parse Triage Decision", "type": "main", "index": 0 }]] },
+    "Parse Triage Decision": { "main": [[{ "node": "Escalation Router", "type": "main", "index": 0 }]] },
+    "Escalation Router": {
+      "main": [
+        [{ "node": "Escalate to SOC Team", "type": "main", "index": 0 }],
+        [{ "node": "Auto-Resolve Log", "type": "main", "index": 0 }]
+      ]
+    },
+    "Escalate to SOC Team": { "main": [[{ "node": "SOC Response", "type": "main", "index": 0 }]] },
+    "Auto-Resolve Log": { "main": [[{ "node": "SOC Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "cybersecurity" }, { "name": "soc" }, { "name": "human-in-the-loop" }]
+}

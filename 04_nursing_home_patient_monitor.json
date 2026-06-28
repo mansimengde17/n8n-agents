@@ -1,0 +1,154 @@
+{
+  "name": "04 - Nursing Home Virtual Nursing Agent (HITL)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "patient-vitals",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "vitals-webhook",
+      "name": "Patient Vitals Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "nursing-004"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst patientId = body.patient_id || 'P001';\nconst vitals = body.vitals || {};\n\nconst heartRate = vitals.heart_rate || body.heart_rate || 75;\nconst spo2 = vitals.spo2 || body.spo2 || 98;\nconst temperature = vitals.temperature_f || body.temperature_f || 98.6;\nconst systolicBP = vitals.systolic_bp || body.systolic_bp || 120;\nconst diastolicBP = vitals.diastolic_bp || body.diastolic_bp || 80;\nconst respiratoryRate = vitals.respiratory_rate || body.respiratory_rate || 16;\n\n// Determine if any vital is out of normal range\nconst alerts = [];\nif (heartRate < 50 || heartRate > 100) alerts.push(`Heart rate ${heartRate} bpm - ABNORMAL`);\nif (spo2 < 94) alerts.push(`SpO2 ${spo2}% - CRITICAL`);\nif (temperature > 101.5 || temperature < 96) alerts.push(`Temperature ${temperature}F - ABNORMAL`);\nif (systolicBP > 180 || systolicBP < 90) alerts.push(`BP ${systolicBP}/${diastolicBP} - ABNORMAL`);\nif (respiratoryRate > 24 || respiratoryRate < 10) alerts.push(`Resp rate ${respiratoryRate}/min - ABNORMAL`);\n\nconst criticalCount = alerts.filter(a => a.includes('CRITICAL')).length;\nconst severity = criticalCount > 0 ? 'CRITICAL' : alerts.length > 1 ? 'HIGH' : alerts.length === 1 ? 'MEDIUM' : 'NORMAL';\n\nreturn [{\n  json: {\n    patient_id: patientId,\n    patient_name: body.patient_name || 'Patient ' + patientId,\n    room_number: body.room_number || 'Room 101',\n    vitals: { heartRate, spo2, temperature, systolicBP, diastolicBP, respiratoryRate },\n    alerts: alerts,\n    severity: severity,\n    alert_count: alerts.length,\n    timestamp: new Date().toISOString(),\n    baseline: body.baseline || { heart_rate: 72, spo2: 98, temperature: 98.6, systolic_bp: 125 },\n    medical_history: body.medical_history || [],\n    current_medications: body.current_medications || [],\n    attending_nurse: body.attending_nurse || 'Nurse Station 2',\n    reading_id: 'VIT-' + Date.now()\n  }\n}];"
+      },
+      "id": "parse-vitals",
+      "name": "Parse & Baseline Compare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "has-alert",
+              "leftValue": "={{ $json.alert_count }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "alert-check",
+      "name": "Any Alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are an experienced virtual nursing AI. Analyze these patient vitals and provide clinical guidance.\n\nPATIENT: {{ $json.patient_name }} (ID: {{ $json.patient_id }}) - {{ $json.room_number }}\nTIMESTAMP: {{ $json.timestamp }}\n\nCURRENT VITALS:\n- Heart Rate: {{ $json.vitals.heartRate }} bpm\n- SpO2: {{ $json.vitals.spo2 }}%\n- Temperature: {{ $json.vitals.temperature }}F\n- Blood Pressure: {{ $json.vitals.systolicBP }}/{{ $json.vitals.diastolicBP }} mmHg\n- Respiratory Rate: {{ $json.vitals.respiratoryRate }}/min\n\nBASELINE VALUES: {{ JSON.stringify($json.baseline) }}\nMEDICAL HISTORY: {{ $json.medical_history.join(', ') || 'Not specified' }}\nCURRENT MEDICATIONS: {{ $json.current_medications.join(', ') || 'Not specified' }}\n\nDETECTED ALERTS: {{ $json.alerts.join('; ') }}\nSEVERITY: {{ $json.severity }}\n\nProvide a JSON response:\n{\n  \"CLINICAL_ASSESSMENT\": \"2-3 sentence clinical summary\",\n  \"MOST_LIKELY_CAUSE\": \"most probable cause of abnormal readings\",\n  \"IMMEDIATE_NURSING_ACTIONS\": [\"prioritized action list\"],\n  \"PHYSICIAN_NOTIFICATION_REQUIRED\": true/false,\n  \"EMERGENCY_RESPONSE_NEEDED\": true/false,\n  \"MEDICATION_CHECK\": \"any medication interactions or timing issues to verify\",\n  \"MONITORING_FREQUENCY\": \"how often to re-check vitals\",\n  \"FAMILY_NOTIFICATION\": true/false,\n  \"PRIORITY_LEVEL\": \"CRITICAL/HIGH/MEDIUM/LOW\",\n  \"DOCUMENTATION_NOTES\": \"what to document in EHR\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1200, "temperature": 0.1 }
+      },
+      "id": "claude-nurse",
+      "name": "Claude Virtual Nurse",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [900, 180],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet assessment = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) assessment = JSON.parse(match[0]);\n} catch(e) {}\nconst vitalsData = $('Parse & Baseline Compare').item.json;\nreturn [{ json: { ...vitalsData, assessment, escalation_needed: assessment.PHYSICIAN_NOTIFICATION_REQUIRED || assessment.EMERGENCY_RESPONSE_NEEDED } }];"
+      },
+      "id": "parse-assessment",
+      "name": "Parse Clinical Assessment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 180]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*NURSING ALERT - {{ $json.severity }}*\n\nPatient: {{ $json.patient_name }} | {{ $json.room_number }}\nTime: {{ $json.timestamp }}\n\n*Vitals:* HR={{ $json.vitals.heartRate }}bpm | SpO2={{ $json.vitals.spo2 }}% | Temp={{ $json.vitals.temperature }}F | BP={{ $json.vitals.systolicBP }}/{{ $json.vitals.diastolicBP }}\n\n*AI Assessment:*\n{{ $json.assessment.CLINICAL_ASSESSMENT }}\n\n*Most Likely Cause:* {{ $json.assessment.MOST_LIKELY_CAUSE }}\n\n*Immediate Actions Required:*\n{{ $json.assessment.IMMEDIATE_NURSING_ACTIONS?.map((a,i) => (i+1)+'. '+a).join('\\n') }}\n\nPhysician Notification: {{ $json.assessment.PHYSICIAN_NOTIFICATION_REQUIRED ? 'YES - REQUIRED' : 'Not needed' }}\nEmergency Response: {{ $json.assessment.EMERGENCY_RESPONSE_NEEDED ? 'YES - CALL CODE' : 'No' }}\n\n_Human nurse must confirm all actions_",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "nurse-slack",
+      "name": "Alert Nursing Station",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 100],
+      "credentials": {
+        "slackApi": { "id": "slack-creds", "name": "Slack API" }
+      }
+    },
+    {
+      "parameters": {
+        "to": "+1YOUR_NURSE_PHONE",
+        "message": "=NURSING ALERT {{ $json.severity }}: {{ $json.patient_name }} {{ $json.room_number }}. {{ $json.assessment.CLINICAL_ASSESSMENT }} Emergency: {{ $json.assessment.EMERGENCY_RESPONSE_NEEDED ? 'YES' : 'No' }}. Check Slack for full details.",
+        "options": {}
+      },
+      "id": "nurse-sms",
+      "name": "SMS Charge Nurse",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [1340, 280],
+      "credentials": {
+        "twilioApi": { "id": "twilio-creds", "name": "Twilio" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reading_id: $json.reading_id, patient_id: $json.patient_id, severity: $json.severity, alerts: $json.alerts, assessment_generated: true, escalation_needed: $json.escalation_needed }) }}"
+      },
+      "id": "vitals-response",
+      "name": "Vitals Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reading_id: $json.reading_id, patient_id: $json.patient_id, severity: 'NORMAL', message: 'Vitals within normal range. Logged.' }) }}"
+      },
+      "id": "normal-response",
+      "name": "Normal Vitals Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 440]
+    }
+  ],
+  "connections": {
+    "Patient Vitals Webhook": { "main": [[{ "node": "Parse & Baseline Compare", "type": "main", "index": 0 }]] },
+    "Parse & Baseline Compare": { "main": [[{ "node": "Any Alerts?", "type": "main", "index": 0 }]] },
+    "Any Alerts?": {
+      "main": [
+        [{ "node": "Claude Virtual Nurse", "type": "main", "index": 0 }],
+        [{ "node": "Normal Vitals Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Claude Virtual Nurse": { "main": [[{ "node": "Parse Clinical Assessment", "type": "main", "index": 0 }]] },
+    "Parse Clinical Assessment": {
+      "main": [[
+        { "node": "Alert Nursing Station", "type": "main", "index": 0 },
+        { "node": "SMS Charge Nurse", "type": "main", "index": 0 }
+      ]]
+    },
+    "Alert Nursing Station": { "main": [[{ "node": "Vitals Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "healthcare" }, { "name": "nursing" }, { "name": "human-in-the-loop" }]
+}

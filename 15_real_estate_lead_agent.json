@@ -1,0 +1,75 @@
+{
+  "name": "15 - Real Estate Lead Qualification & Follow-Up Agent",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "property-inquiry", "responseMode": "responseNode" },
+      "id": "lead-webhook", "name": "Property Inquiry Webhook",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [240, 300],
+      "webhookId": "realty-015"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{ json: { lead_id: 'LEAD-' + Date.now(), name: body.name || '', email: body.email || '', phone: body.phone || '', property_type: body.property_type || 'residential', budget_min: body.budget_min || 0, budget_max: body.budget_max || 0, location: body.location || '', bedrooms: body.bedrooms || 0, timeline: body.timeline || '6+ months', financing_status: body.financing_status || 'not_started', message: body.message || '', source: body.source || 'website', created_at: new Date().toISOString() } }];"
+      },
+      "id": "parse-lead", "name": "Parse Lead",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-haiku-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are a real estate lead qualification specialist. Score and qualify this lead.\n\nLEAD:\nName: {{ $json.name }}\nProperty Type: {{ $json.property_type }}\nBudget: ${{ $json.budget_min }} - ${{ $json.budget_max }}\nLocation: {{ $json.location }}\nBedrooms: {{ $json.bedrooms }}\nTimeline: {{ $json.timeline }}\nFinancing: {{ $json.financing_status }}\nMessage: {{ $json.message }}\nSource: {{ $json.source }}\n\nReturn JSON:\n{\n  \"LEAD_SCORE\": 0-100,\n  \"LEAD_GRADE\": \"A/B/C/D\",\n  \"QUALIFICATION_STATUS\": \"hot/warm/cold\",\n  \"BUYER_READINESS\": \"ready_now/3_months/6_months/browsing\",\n  \"ESTIMATED_COMMISSION\": number,\n  \"PRIORITY_LEVEL\": \"high/medium/low\",\n  \"RESPONSE_EMAIL\": \"personalized first response email body\",\n  \"TALKING_POINTS\": [\"3 specific talking points for first call\"],\n  \"PROPERTIES_TO_SHOW\": [\"3 property types/criteria matching their needs\"],\n  \"FOLLOW_UP_SEQUENCE\": [{ \"day\": number, \"action\": \"call/email/text\", \"message\": \"brief\" }],\n  \"RED_FLAGS\": [\"any concerns about this lead\"],\n  \"AGENT_NOTES\": \"strategic notes for agent\"\n}" }] },
+        "options": { "maxTokens": 1500, "temperature": 0.3 }
+      },
+      "id": "claude-qualify", "name": "Claude Lead Qualifier",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet qual = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) qual = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Parse Lead').item.json), qualification: qual, is_hot: qual.QUALIFICATION_STATUS === 'hot' } }];"
+      },
+      "id": "parse-qual", "name": "Parse Qualification",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "agent@realty.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "=Your Property Search - We Found Great Options in {{ $json.location }}",
+        "emailFormat": "html",
+        "message": "=<p>Dear {{ $json.name }},</p><p>{{ $json.qualification.RESPONSE_EMAIL }}</p><p>Best regards,<br>Your Real Estate Agent</p>"
+      },
+      "id": "lead-email", "name": "Send Lead Response",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [1120, 200],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*New Lead: {{ $json.qualification.LEAD_GRADE }} Grade ({{ $json.qualification.LEAD_SCORE }}/100)*\n{{ $json.name }} | {{ $json.qualification.QUALIFICATION_STATUS.toUpperCase() }}\nBudget: ${{ $json.budget_min }}-${{ $json.budget_max }} | {{ $json.location }}\nTimeline: {{ $json.timeline }} | Financing: {{ $json.financing_status }}\nEst. Commission: ${{ $json.qualification.ESTIMATED_COMMISSION }}\n\nTalking Points:\n{{ $json.qualification.TALKING_POINTS?.map((t,i)=>(i+1)+'. '+t).join('\\n') }}\n\nAgent Notes: {{ $json.qualification.AGENT_NOTES }}",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "agent-notify", "name": "Notify Agent",
+      "type": "n8n-nodes-base.slack", "typeVersion": 2, "position": [1120, 420],
+      "credentials": { "slackApi": { "id": "slack-creds", "name": "Slack API" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ lead_id: $json.lead_id, score: $json.qualification?.LEAD_SCORE, grade: $json.qualification?.LEAD_GRADE, status: $json.qualification?.QUALIFICATION_STATUS }) }}"
+      },
+      "id": "lead-response", "name": "Lead Response",
+      "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1, "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Property Inquiry Webhook": { "main": [[{ "node": "Parse Lead", "type": "main", "index": 0 }]] },
+    "Parse Lead": { "main": [[{ "node": "Claude Lead Qualifier", "type": "main", "index": 0 }]] },
+    "Claude Lead Qualifier": { "main": [[{ "node": "Parse Qualification", "type": "main", "index": 0 }]] },
+    "Parse Qualification": { "main": [[{ "node": "Send Lead Response", "type": "main", "index": 0 }, { "node": "Notify Agent", "type": "main", "index": 0 }]] },
+    "Send Lead Response": { "main": [[{ "node": "Lead Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "real-estate" }, { "name": "sales" }, { "name": "crm" }]
+}

@@ -1,0 +1,179 @@
+{
+  "name": "02 - Dental Practice Appointment & Insurance Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dental-appointment-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "appt-webhook",
+      "name": "Appointment Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "dental-appt-002"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    patient_name: body.patient_name || 'Unknown Patient',\n    patient_email: body.patient_email || '',\n    patient_phone: body.patient_phone || '',\n    insurance_member_id: body.insurance_member_id || '',\n    insurance_provider: body.insurance_provider || '',\n    requested_procedure: body.requested_procedure || 'General Checkup',\n    preferred_date: body.preferred_date || '',\n    preferred_time: body.preferred_time || 'Morning',\n    is_new_patient: body.is_new_patient || false,\n    request_id: 'DENTAL-' + Date.now()\n  }\n}];"
+      },
+      "id": "parse-request",
+      "name": "Parse Patient Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.availity.com/availity/development-partner/v1/eligibility-inquiries",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "memberId", "value": "={{ $json.insurance_member_id }}" },
+            { "name": "payer", "value": "={{ $json.insurance_provider }}" },
+            { "name": "serviceType", "value": "30" }
+          ]
+        },
+        "options": { "ignore404": true }
+      },
+      "id": "insurance-check",
+      "name": "Insurance Eligibility Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const insuranceResult = $input.first().json;\nconst isEligible = insuranceResult?.eligibility?.status === 'active' || \n                   insuranceResult?.covered === true ||\n                   insuranceResult?.statusCode === 200;\nconst coveragePercent = insuranceResult?.coverage?.percent || 80;\nconst deductibleMet = insuranceResult?.deductible?.met || false;\n\nreturn [{\n  json: {\n    ...insuranceResult,\n    is_eligible: isEligible,\n    coverage_percent: coveragePercent,\n    deductible_met: deductibleMet,\n    insurance_verified: true\n  }\n}];"
+      },
+      "id": "parse-insurance",
+      "name": "Parse Insurance Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-haiku-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a dental practice scheduling assistant. A patient has requested an appointment.\n\nPatient: {{ $('Parse Patient Request').item.json.patient_name }}\nProcedure: {{ $('Parse Patient Request').item.json.requested_procedure }}\nPreferred Date: {{ $('Parse Patient Request').item.json.preferred_date }}\nPreferred Time: {{ $('Parse Patient Request').item.json.preferred_time }}\nNew Patient: {{ $('Parse Patient Request').item.json.is_new_patient }}\nInsurance Eligible: {{ $json.is_eligible }}\nCoverage: {{ $json.coverage_percent }}%\nDeductible Met: {{ $json.deductible_met }}\n\nAvailable slots this week: Monday 9am, 2pm; Tuesday 10am, 3pm; Wednesday 9am, 11am; Thursday 2pm, 4pm; Friday 9am\n\nProvide a JSON response with:\n1. RECOMMENDED_SLOT: Best available slot matching patient preference\n2. CONFIRMATION_MESSAGE: Friendly message to patient (include cost estimate)\n3. PREP_INSTRUCTIONS: Procedure-specific preparation instructions\n4. ESTIMATED_COPAY: Estimated patient responsibility based on coverage\n5. DOCUMENTS_NEEDED: List for new patients\n6. SEND_REMINDER_24H: true/false\n7. SEND_REMINDER_2H: true/false"
+            }
+          ]
+        },
+        "options": { "maxTokens": 800, "temperature": 0.2 }
+      },
+      "id": "claude-scheduling",
+      "name": "Claude Scheduling Assistant",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [1120, 200],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet parsed = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) parsed = JSON.parse(match[0]);\n} catch(e) {}\nreturn [{ json: { ...resp, scheduling: parsed } }];"
+      },
+      "id": "parse-schedule",
+      "name": "Parse Schedule Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "fromEmail": "appointments@dentalpractice.com",
+        "toEmail": "={{ $('Parse Patient Request').item.json.patient_email }}",
+        "subject": "=Appointment Confirmed - {{ $('Parse Patient Request').item.json.requested_procedure }}",
+        "emailFormat": "html",
+        "message": "=<h2>Appointment Confirmation</h2><p>Dear {{ $('Parse Patient Request').item.json.patient_name }},</p><p>{{ $json.scheduling.CONFIRMATION_MESSAGE }}</p><h3>Appointment Details</h3><p><strong>Slot:</strong> {{ $json.scheduling.RECOMMENDED_SLOT }}<br><strong>Procedure:</strong> {{ $('Parse Patient Request').item.json.requested_procedure }}<br><strong>Estimated Copay:</strong> ${{ $json.scheduling.ESTIMATED_COPAY }}</p><h3>Preparation Instructions</h3><p>{{ $json.scheduling.PREP_INSTRUCTIONS }}</p><p>See you soon!<br>The Dental Team</p>"
+      },
+      "id": "send-confirmation",
+      "name": "Send Confirmation Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1560, 100],
+      "credentials": {
+        "smtp": { "id": "smtp-creds", "name": "SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "to": "={{ $('Parse Patient Request').item.json.patient_phone }}",
+        "message": "=Hi {{ $('Parse Patient Request').item.json.patient_name }}! Your dental appointment is confirmed for {{ $json.scheduling.RECOMMENDED_SLOT }}. Estimated copay: ${{ $json.scheduling.ESTIMATED_COPAY }}. Reply CANCEL to cancel. Reply CONFIRM to confirm. - Dental Practice",
+        "options": {}
+      },
+      "id": "send-sms",
+      "name": "Send SMS Confirmation",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [1560, 280],
+      "credentials": {
+        "twilioApi": { "id": "twilio-creds", "name": "Twilio" }
+      }
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [{ "mode": "everyX", "value": 24, "unit": "hours" }]
+        }
+      },
+      "id": "schedule-reminders",
+      "name": "Schedule Reminder Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 560]
+    },
+    {
+      "parameters": {
+        "to": "={{ $('Parse Patient Request').item.json.patient_phone }}",
+        "message": "=Reminder: Your dental appointment is TOMORROW at {{ $json.scheduling.RECOMMENDED_SLOT }}. Please arrive 15 min early. Reply CANCEL or CONFIRM.",
+        "options": {}
+      },
+      "id": "reminder-24h",
+      "name": "24H SMS Reminder",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [460, 560],
+      "credentials": {
+        "twilioApi": { "id": "twilio-creds", "name": "Twilio" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'booked', request_id: $('Parse Patient Request').item.json.request_id, slot: $json.scheduling?.RECOMMENDED_SLOT || 'TBD', insurance_verified: true }) }}"
+      },
+      "id": "final-response",
+      "name": "Final Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 200]
+    }
+  ],
+  "connections": {
+    "Appointment Request Webhook": { "main": [[{ "node": "Parse Patient Request", "type": "main", "index": 0 }]] },
+    "Parse Patient Request": { "main": [[{ "node": "Insurance Eligibility Check", "type": "main", "index": 0 }]] },
+    "Insurance Eligibility Check": { "main": [[{ "node": "Parse Insurance Result", "type": "main", "index": 0 }]] },
+    "Parse Insurance Result": { "main": [[{ "node": "Claude Scheduling Assistant", "type": "main", "index": 0 }]] },
+    "Claude Scheduling Assistant": { "main": [[{ "node": "Parse Schedule Decision", "type": "main", "index": 0 }]] },
+    "Parse Schedule Decision": {
+      "main": [[
+        { "node": "Send Confirmation Email", "type": "main", "index": 0 },
+        { "node": "Send SMS Confirmation", "type": "main", "index": 0 }
+      ]]
+    },
+    "Send Confirmation Email": { "main": [[{ "node": "Final Response", "type": "main", "index": 0 }]] },
+    "Schedule Reminder Trigger": { "main": [[{ "node": "24H SMS Reminder", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "dental" }, { "name": "healthcare" }, { "name": "scheduling" }]
+}

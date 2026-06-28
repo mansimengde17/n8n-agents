@@ -1,0 +1,169 @@
+{
+  "name": "03 - Lease Abstraction & Escalation Clause Detector",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lease-upload",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "lease-webhook",
+      "name": "Lease Document Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "lease-003"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst leaseText = body.lease_text || body.text || '';\nconst fileName = body.file_name || 'lease_document.pdf';\nconst uploadedBy = body.uploaded_by || 'system';\nconst leaseId = 'LEASE-' + Date.now();\n\nreturn [{\n  json: {\n    lease_id: leaseId,\n    lease_text: leaseText,\n    file_name: fileName,\n    uploaded_by: uploadedBy,\n    upload_timestamp: new Date().toISOString(),\n    char_count: leaseText.length,\n    word_count: leaseText.split(' ').length\n  }\n}];"
+      },
+      "id": "parse-lease",
+      "name": "Parse Lease Document",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a commercial real estate lease abstraction specialist with 20 years of experience. Extract all key terms from this lease document.\n\nLEASE DOCUMENT:\n{{ $json.lease_text }}\n\nExtract and return ONLY a JSON object with these exact fields:\n{\n  \"LANDLORD\": \"full legal name\",\n  \"TENANT\": \"full legal name\",\n  \"PROPERTY_ADDRESS\": \"full address\",\n  \"LEASE_TYPE\": \"NNN / Gross / Modified Gross / etc\",\n  \"COMMENCEMENT_DATE\": \"YYYY-MM-DD\",\n  \"EXPIRATION_DATE\": \"YYYY-MM-DD\",\n  \"LEASE_TERM_MONTHS\": number,\n  \"BASE_RENT_MONTHLY\": number,\n  \"BASE_RENT_ANNUAL\": number,\n  \"RENTABLE_SQFT\": number,\n  \"RENT_PER_SQFT\": number,\n  \"SECURITY_DEPOSIT\": number,\n  \"ESCALATION_CLAUSES\": [\n    {\n      \"type\": \"Fixed% / CPI / Market / Step\",\n      \"rate_or_formula\": \"description\",\n      \"effective_date\": \"YYYY-MM-DD\",\n      \"risk_level\": \"High / Medium / Low\",\n      \"estimated_annual_increase\": number\n    }\n  ],\n  \"RENEWAL_OPTIONS\": [{ \"periods\": number, \"term_years\": number, \"rent_basis\": \"description\" }],\n  \"TERMINATION_CLAUSES\": [\"description of each\"],\n  \"PERMITTED_USE\": \"description\",\n  \"SUBLETTING_ALLOWED\": true/false,\n  \"CAP_ON_OPERATING_EXPENSES\": true/false,\n  \"CAP_PERCENT\": number or null,\n  \"TENANT_IMPROVEMENT_ALLOWANCE\": number,\n  \"FREE_RENT_PERIOD_MONTHS\": number,\n  \"PARKING_SPACES\": number,\n  \"RISK_SCORE\": 1-10,\n  \"ATTORNEY_REVIEW_REQUIRED\": true/false,\n  \"KEY_RISKS\": [\"list of top risks\"],\n  \"MISSED_CLAUSES_TO_NEGOTIATE\": [\"list of missing standard protections\"]\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 4000, "temperature": 0 }
+      },
+      "id": "claude-abstraction",
+      "name": "Claude Lease Abstraction",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet extracted = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) extracted = JSON.parse(match[0]);\n} catch(e) { extracted = { parse_error: e.message }; }\n\nconst riskScore = extracted.RISK_SCORE || 5;\nconst attorneyNeeded = extracted.ATTORNEY_REVIEW_REQUIRED || riskScore >= 7;\nconst escalationCount = (extracted.ESCALATION_CLAUSES || []).length;\nconst highRiskEscalations = (extracted.ESCALATION_CLAUSES || []).filter(e => e.risk_level === 'High');\n\nreturn [{\n  json: {\n    ...extracted,\n    lease_id: $('Parse Lease Document').item.json.lease_id,\n    file_name: $('Parse Lease Document').item.json.file_name,\n    abstraction_timestamp: new Date().toISOString(),\n    risk_score: riskScore,\n    attorney_review_needed: attorneyNeeded,\n    escalation_count: escalationCount,\n    high_risk_escalations: highRiskEscalations,\n    processing_time_seconds: Math.round((Date.now() - parseInt($('Parse Lease Document').item.json.lease_id.replace('LEASE-',''))) / 1000)\n  }\n}];"
+      },
+      "id": "parse-extraction",
+      "name": "Parse & Risk Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "need-attorney",
+              "leftValue": "={{ $json.attorney_review_needed }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "attorney-router",
+      "name": "Attorney Review Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "leaseops@company.com",
+        "toEmail": "attorney@legalteam.com",
+        "subject": "=ATTORNEY REVIEW REQUIRED: {{ $json.file_name }} (Risk Score: {{ $json.risk_score }}/10)",
+        "emailFormat": "html",
+        "message": "=<h2>Lease Requires Attorney Review</h2><p><strong>File:</strong> {{ $json.file_name }}<br><strong>Lease ID:</strong> {{ $json.lease_id }}<br><strong>Risk Score:</strong> {{ $json.risk_score }}/10<br><strong>Tenant:</strong> {{ $json.TENANT }}<br><strong>Property:</strong> {{ $json.PROPERTY_ADDRESS }}</p><h3>High-Risk Escalation Clauses</h3><pre>{{ JSON.stringify($json.high_risk_escalations, null, 2) }}</pre><h3>Key Risks</h3><ul>{{ $json.KEY_RISKS?.map(r => '<li>' + r + '</li>').join('') }}</ul><h3>Missing Protections to Negotiate</h3><ul>{{ $json.MISSED_CLAUSES_TO_NEGOTIATE?.map(c => '<li>' + c + '</li>').join('') }}</ul>"
+      },
+      "id": "attorney-email",
+      "name": "Attorney Review Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1340, 180],
+      "credentials": {
+        "smtp": { "id": "smtp-creds", "name": "SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Lease Database",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Lease ID": "={{ $json.lease_id }}",
+            "File Name": "={{ $json.file_name }}",
+            "Tenant": "={{ $json.TENANT }}",
+            "Landlord": "={{ $json.LANDLORD }}",
+            "Property": "={{ $json.PROPERTY_ADDRESS }}",
+            "Lease Type": "={{ $json.LEASE_TYPE }}",
+            "Start Date": "={{ $json.COMMENCEMENT_DATE }}",
+            "End Date": "={{ $json.EXPIRATION_DATE }}",
+            "Monthly Rent": "={{ $json.BASE_RENT_MONTHLY }}",
+            "Annual Rent": "={{ $json.BASE_RENT_ANNUAL }}",
+            "Sq Ft": "={{ $json.RENTABLE_SQFT }}",
+            "Risk Score": "={{ $json.risk_score }}",
+            "Attorney Review": "={{ $json.attorney_review_needed }}",
+            "Escalation Count": "={{ $json.escalation_count }}",
+            "Processed At": "={{ $json.abstraction_timestamp }}"
+          }
+        },
+        "matchingColumns": ["Lease ID"]
+      },
+      "id": "google-sheets",
+      "name": "Save to Lease Database",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1340, 420],
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "gsheets-creds", "name": "Google Sheets" }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ lease_id: $json.lease_id, status: 'abstracted', risk_score: $json.risk_score, attorney_review: $json.attorney_review_needed, escalations: $json.escalation_count, key_terms: { tenant: $json.TENANT, property: $json.PROPERTY_ADDRESS, monthly_rent: $json.BASE_RENT_MONTHLY, expiry: $json.EXPIRATION_DATE } }) }}"
+      },
+      "id": "lease-response",
+      "name": "Return Abstraction",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "Lease Document Webhook": { "main": [[{ "node": "Parse Lease Document", "type": "main", "index": 0 }]] },
+    "Parse Lease Document": { "main": [[{ "node": "Claude Lease Abstraction", "type": "main", "index": 0 }]] },
+    "Claude Lease Abstraction": { "main": [[{ "node": "Parse & Risk Score", "type": "main", "index": 0 }]] },
+    "Parse & Risk Score": { "main": [[{ "node": "Attorney Review Router", "type": "main", "index": 0 }]] },
+    "Attorney Review Router": {
+      "main": [
+        [{ "node": "Attorney Review Email", "type": "main", "index": 0 }],
+        [{ "node": "Save to Lease Database", "type": "main", "index": 0 }]
+      ]
+    },
+    "Attorney Review Email": { "main": [[{ "node": "Save to Lease Database", "type": "main", "index": 0 }]] },
+    "Save to Lease Database": { "main": [[{ "node": "Return Abstraction", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "real-estate" }, { "name": "lease" }, { "name": "legal" }]
+}

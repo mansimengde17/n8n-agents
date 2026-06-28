@@ -1,0 +1,64 @@
+{
+  "name": "19 - Startup Investor Research & Outreach Agent",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "investor-research", "responseMode": "responseNode" },
+      "id": "investor-webhook", "name": "Investor Research Webhook",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [240, 300],
+      "webhookId": "investor-019"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{ json: { research_id: 'RES-' + Date.now(), startup_name: body.startup_name || '', industry: body.industry || 'AI/ML', stage: body.stage || 'Seed', raise_amount: body.raise_amount || 2000000, traction: body.traction || '', team_background: body.team_background || '', product_description: body.product_description || '', target_investors: body.target_investors || ['a16z', 'Sequoia', 'YC', 'Accel', 'Bessemer'], requested_at: new Date().toISOString() } }];"
+      },
+      "id": "parse-startup", "name": "Parse Startup Profile",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are a venture capital analyst and fundraising strategist. Research and analyze investor fit for this startup.\n\nSTARTUP: {{ $json.startup_name }}\nINDUSTRY: {{ $json.industry }}\nSTAGE: {{ $json.stage }}\nRAISE TARGET: ${{ $json.raise_amount.toLocaleString() }}\nPRODUCT: {{ $json.product_description }}\nTRACTION: {{ $json.traction }}\nTEAM: {{ $json.team_background }}\nTARGET INVESTORS: {{ $json.target_investors.join(', ') }}\n\nReturn JSON:\n{\n  \"INVESTOR_FIT_ANALYSIS\": [\n    {\n      \"investor\": \"name\",\n      \"fit_score\": 0-100,\n      \"thesis_alignment\": \"why they invest in this space\",\n      \"portfolio_conflicts\": [\"competing portfolio companies\"],\n      \"ideal_contact\": \"which partner to reach\",\n      \"personalized_email\": \"tailored cold email subject line\",\n      \"email_hook\": \"opening line referencing their specific investments\",\n      \"warm_intro_path\": \"how to get a warm intro\",\n      \"recommended\": true/false\n    }\n  ],\n  \"PITCH_DECK_FEEDBACK\": [\"what to emphasize for this investor cohort\"],\n  \"FUNDRAISE_TIMELINE\": \"realistic timeline and milestones\",\n  \"VALUATION_RANGE\": \"estimated valuation range\",\n  \"KEY_METRICS_TO_PROVE\": [\"metrics that will move these investors\"],\n  \"ALTERNATIVE_FUNDING\": [\"alternative funding sources if VC not right fit\"],\n  \"OVERALL_FUNDRAISE_ASSESSMENT\": \"honest assessment of fundraise likelihood\"\n}" }] },
+        "options": { "maxTokens": 3000, "temperature": 0.4 }
+      },
+      "id": "claude-investor", "name": "Claude Investor Analyst",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet research = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) research = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Parse Startup Profile').item.json), research, top_investors: (research.INVESTOR_FIT_ANALYSIS || []).filter(i => i.recommended).slice(0,3) } }];"
+      },
+      "id": "parse-investor-research", "name": "Parse Research",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "research@ventureassist.ai",
+        "toEmail": "founder@startup.com",
+        "subject": "=Investor Research Complete: {{ $json.top_investors.length }} Top Matches for {{ $json.startup_name }}",
+        "emailFormat": "html",
+        "message": "=<h2>Investor Research: {{ $json.startup_name }}</h2><p><strong>Stage:</strong> {{ $json.stage }} | <strong>Raise:</strong> ${{ $json.raise_amount.toLocaleString() }}</p><h3>Top Investor Matches</h3>{{ ($json.top_investors || []).map(i => '<div><h4>'+i.investor+' ('+i.fit_score+'/100)</h4><p><strong>Thesis:</strong> '+i.thesis_alignment+'</p><p><strong>Email Hook:</strong> '+i.email_hook+'</p><p><strong>Warm Intro Path:</strong> '+i.warm_intro_path+'</p></div>').join('') }}<h3>Assessment</h3><p>{{ $json.research.OVERALL_FUNDRAISE_ASSESSMENT }}</p><h3>Key Metrics to Prove</h3><ul>{{ ($json.research.KEY_METRICS_TO_PROVE || []).map(m => '<li>'+m+'</li>').join('') }}</ul>"
+      },
+      "id": "research-email", "name": "Send Research Report",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ research_id: $json.research_id, top_investor_count: $json.top_investors.length, valuation_range: $json.research?.VALUATION_RANGE, assessment: $json.research?.OVERALL_FUNDRAISE_ASSESSMENT }) }}"
+      },
+      "id": "research-response", "name": "Research Response",
+      "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1, "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Investor Research Webhook": { "main": [[{ "node": "Parse Startup Profile", "type": "main", "index": 0 }]] },
+    "Parse Startup Profile": { "main": [[{ "node": "Claude Investor Analyst", "type": "main", "index": 0 }]] },
+    "Claude Investor Analyst": { "main": [[{ "node": "Parse Research", "type": "main", "index": 0 }]] },
+    "Parse Research": { "main": [[{ "node": "Send Research Report", "type": "main", "index": 0 }]] },
+    "Send Research Report": { "main": [[{ "node": "Research Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "startup" }, { "name": "vc" }, { "name": "fundraising" }]
+}

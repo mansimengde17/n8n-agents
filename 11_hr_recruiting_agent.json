@@ -1,0 +1,144 @@
+{
+  "name": "11 - HR Recruiting & Candidate Screening Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "job-application",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "app-webhook",
+      "name": "Application Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "hr-011"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    app_id: 'APP-' + Date.now(),\n    candidate_name: body.candidate_name || '',\n    candidate_email: body.candidate_email || '',\n    job_title: body.job_title || 'Software Engineer',\n    job_id: body.job_id || 'JOB-001',\n    resume_text: body.resume_text || '',\n    cover_letter: body.cover_letter || '',\n    years_experience: body.years_experience || 0,\n    linkedin_url: body.linkedin_url || '',\n    applied_at: new Date().toISOString(),\n    job_requirements: body.job_requirements || {\n      must_have: ['Python', 'Machine Learning', 'AWS'],\n      nice_to_have: ['Kubernetes', 'LLM experience', 'MLOps'],\n      min_years: 3,\n      education: 'BS Computer Science or equivalent'\n    }\n  }\n}];"
+      },
+      "id": "parse-application",
+      "name": "Parse Application",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a senior technical recruiter and hiring manager AI. Screen this job application fairly and thoroughly.\n\nJOB: {{ $json.job_title }} ({{ $json.job_id }})\n\nREQUIREMENTS:\nMust Have: {{ $json.job_requirements.must_have.join(', ') }}\nNice to Have: {{ $json.job_requirements.nice_to_have.join(', ') }}\nMin Experience: {{ $json.job_requirements.min_years }} years\nEducation: {{ $json.job_requirements.education }}\n\nCANDIDATE: {{ $json.candidate_name }}\nYears Experience: {{ $json.years_experience }}\n\nRESUME:\n{{ $json.resume_text }}\n\nCOVER LETTER:\n{{ $json.cover_letter }}\n\nReturn JSON:\n{\n  \"OVERALL_SCORE\": 0-100,\n  \"RECOMMENDATION\": \"ADVANCE / HOLD / REJECT\",\n  \"MUST_HAVE_SCORE\": 0-100,\n  \"NICE_TO_HAVE_SCORE\": 0-100,\n  \"EXPERIENCE_MATCH\": \"overqualified/qualified/underqualified\",\n  \"STRENGTHS\": [\"top 3 strengths\"],\n  \"GAPS\": [\"skill or experience gaps\"],\n  \"INTERVIEW_QUESTIONS\": [\"5 tailored technical questions based on their background\"],\n  \"SALARY_RANGE_ESTIMATE\": \"$X - $Y based on experience\",\n  \"CULTURE_FIT_NOTES\": \"observations from cover letter tone\",\n  \"RED_FLAGS\": [\"any concerns\"],\n  \"ADVANCE_REASON\": \"one sentence why to advance or not\",\n  \"NEXT_STEP\": \"phone_screen / technical_assessment / panel_interview / reject\"\n}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 1500, "temperature": 0.2 }
+      },
+      "id": "claude-screen",
+      "name": "Claude Candidate Screener",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "credentials": {
+        "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet screening = {};\ntry {\n  const text = resp.content?.[0]?.text || resp.text || '';\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) screening = JSON.parse(match[0]);\n} catch(e) {}\nreturn [{ json: { ...($('Parse Application').item.json), screening, advance: screening.RECOMMENDATION === 'ADVANCE' } }];"
+      },
+      "id": "parse-screening",
+      "name": "Parse Screening Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "recruiting@company.com",
+        "toEmail": "={{ $json.candidate_email }}",
+        "subject": "=Application Update - {{ $json.job_title }} Position",
+        "emailFormat": "html",
+        "message": "=<p>Dear {{ $json.candidate_name }},</p><p>Thank you for applying for the {{ $json.job_title }} role. We have reviewed your application and would like to invite you to a {{ $json.screening.NEXT_STEP?.replace(/_/g,' ') }}.</p><p>Our team will be in touch within 2 business days to schedule next steps.</p><p>Best,<br>Talent Acquisition Team</p>"
+      },
+      "id": "advance-email",
+      "name": "Send Advance Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1120, 200],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "fromEmail": "recruiting@company.com",
+        "toEmail": "={{ $json.candidate_email }}",
+        "subject": "=Your Application for {{ $json.job_title }}",
+        "emailFormat": "html",
+        "message": "=<p>Dear {{ $json.candidate_name }},</p><p>Thank you for your interest in the {{ $json.job_title }} position. After careful review, we have decided to move forward with other candidates whose experience more closely matches our current requirements.</p><p>We appreciate your time and encourage you to apply to future openings.</p><p>Best regards,<br>Talent Acquisition Team</p>"
+      },
+      "id": "reject-email",
+      "name": "Send Rejection Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1120, 420],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.advance }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true" } }]
+        }
+      },
+      "id": "advance-router",
+      "name": "Advance or Reject",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Top Candidate: {{ $json.candidate_name }}*\nRole: {{ $json.job_title }} | Score: {{ $json.screening.OVERALL_SCORE }}/100\nRecommendation: {{ $json.screening.RECOMMENDATION }}\nNext Step: {{ $json.screening.NEXT_STEP }}\nStrengths: {{ $json.screening.STRENGTHS?.join(', ') }}\nSalary Estimate: {{ $json.screening.SALARY_RANGE_ESTIMATE }}",
+        "otherOptions": {}
+      },
+      "id": "recruiter-notify",
+      "name": "Notify Recruiter",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 200],
+      "credentials": { "slackApi": { "id": "slack-creds", "name": "Slack API" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ app_id: $json.app_id, score: $json.screening?.OVERALL_SCORE, recommendation: $json.screening?.RECOMMENDATION, next_step: $json.screening?.NEXT_STEP }) }}"
+      },
+      "id": "app-response",
+      "name": "Application Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Application Webhook": { "main": [[{ "node": "Parse Application", "type": "main", "index": 0 }]] },
+    "Parse Application": { "main": [[{ "node": "Claude Candidate Screener", "type": "main", "index": 0 }]] },
+    "Claude Candidate Screener": { "main": [[{ "node": "Parse Screening Result", "type": "main", "index": 0 }]] },
+    "Parse Screening Result": { "main": [[{ "node": "Advance or Reject", "type": "main", "index": 0 }]] },
+    "Advance or Reject": {
+      "main": [
+        [{ "node": "Send Advance Email", "type": "main", "index": 0 }, { "node": "Notify Recruiter", "type": "main", "index": 0 }],
+        [{ "node": "Send Rejection Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Advance Email": { "main": [[{ "node": "Application Response", "type": "main", "index": 0 }]] },
+    "Send Rejection Email": { "main": [[{ "node": "Application Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "hr" }, { "name": "recruiting" }, { "name": "automation" }]
+}

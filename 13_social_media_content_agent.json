@@ -1,0 +1,53 @@
+{
+  "name": "13 - Social Media Content Generation & Publishing Agent",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "days", "daysInterval": 1 }] } },
+      "id": "content-schedule", "name": "Daily Content Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1, "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const today = new Date();\nconst dayOfWeek = today.toLocaleDateString('en-US', {weekday:'long'});\nconst contentCalendar = {\n  Monday: { theme: 'Thought Leadership', tone: 'professional', focus: 'AI industry insights' },\n  Tuesday: { theme: 'Technical Deep Dive', tone: 'educational', focus: 'engineering concepts' },\n  Wednesday: { theme: 'Case Study', tone: 'storytelling', focus: 'real project results' },\n  Thursday: { theme: 'Tips & How-To', tone: 'helpful', focus: 'practical AI tips' },\n  Friday: { theme: 'Community & Culture', tone: 'conversational', focus: 'team and culture' },\n  Saturday: { theme: 'Weekend Reading', tone: 'casual', focus: 'curated resources' },\n  Sunday: { theme: 'Week Ahead Preview', tone: 'motivational', focus: 'upcoming content' }\n};\nconst plan = contentCalendar[dayOfWeek] || contentCalendar['Monday'];\nreturn [{ json: { date: today.toISOString(), day_of_week: dayOfWeek, content_plan: plan, brand: { name: 'AI Engineering Co', voice: 'expert but approachable', hashtags: ['#AI', '#MachineLearning', '#DataEngineering', '#MLOps', '#TechLeadership'] } } }];"
+      },
+      "id": "content-calendar", "name": "Get Content Calendar",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are a social media content strategist for a B2B AI engineering company.\n\nTODAY: {{ $json.day_of_week }}\nTHEME: {{ $json.content_plan.theme }}\nTONE: {{ $json.content_plan.tone }}\nFOCUS: {{ $json.content_plan.focus }}\nBRAND: {{ $json.brand.name }}\nBRAND VOICE: {{ $json.brand.voice }}\nHASHTAGS: {{ $json.brand.hashtags.join(' ') }}\n\nGenerate content for 3 platforms. Return JSON:\n{\n  \"LINKEDIN\": {\n    \"post\": \"full LinkedIn post (150-300 words, professional, includes hook, body, CTA)\",\n    \"hashtags\": [\"5 relevant hashtags\"],\n    \"best_time_to_post\": \"time recommendation\",\n    \"expected_engagement\": \"prediction\"\n  },\n  \"TWITTER_X\": {\n    \"thread\": [\n      \"tweet 1 (hook, max 280 chars)\",\n      \"tweet 2 (expansion)\",\n      \"tweet 3 (value)\",\n      \"tweet 4 (CTA)\"\n    ],\n    \"hashtags\": [\"3 hashtags\"]\n  },\n  \"INSTAGRAM\": {\n    \"caption\": \"Instagram caption (storytelling, 100-150 words)\",\n    \"visual_concept\": \"description of ideal image/graphic\",\n    \"hashtags\": [\"10 hashtags mix of popular and niche\"]\n  },\n  \"CONTENT_CALENDAR_NOTE\": \"note for content manager\",\n  \"REPURPOSE_IDEAS\": [\"2 ways to repurpose this content\"]\n}" }] },
+        "options": { "maxTokens": 2000, "temperature": 0.7 }
+      },
+      "id": "claude-content", "name": "Claude Content Generator",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 300],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet content = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) content = JSON.parse(m[0]); } catch(e) {}\nreturn [{ json: { ...($('Get Content Calendar').item.json), content, generated_at: new Date().toISOString() } }];"
+      },
+      "id": "parse-content", "name": "Parse Generated Content",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "webhookUri": "https://hooks.slack.com/services/YOUR_SLACK_WEBHOOK",
+        "text": "=*Daily Content Ready for Review - {{ $json.day_of_week }}*\nTheme: {{ $json.content_plan.theme }}\n\n*LinkedIn:*\n{{ $json.content?.LINKEDIN?.post?.substring(0, 200) }}...\n\n*Twitter Thread ({{ $json.content?.TWITTER_X?.thread?.length }} tweets):*\n{{ $json.content?.TWITTER_X?.thread?.[0] }}\n\n*Repurpose Ideas:*\n{{ $json.content?.REPURPOSE_IDEAS?.join('\\n') }}\n\n_Review and approve before auto-posting_",
+        "otherOptions": { "mrkdwn": true }
+      },
+      "id": "content-review", "name": "Send for Review",
+      "type": "n8n-nodes-base.slack", "typeVersion": 2, "position": [1120, 300],
+      "credentials": { "slackApi": { "id": "slack-creds", "name": "Slack API" } }
+    }
+  ],
+  "connections": {
+    "Daily Content Schedule": { "main": [[{ "node": "Get Content Calendar", "type": "main", "index": 0 }]] },
+    "Get Content Calendar": { "main": [[{ "node": "Claude Content Generator", "type": "main", "index": 0 }]] },
+    "Claude Content Generator": { "main": [[{ "node": "Parse Generated Content", "type": "main", "index": 0 }]] },
+    "Parse Generated Content": { "main": [[{ "node": "Send for Review", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "marketing" }, { "name": "social-media" }, { "name": "content" }]
+}

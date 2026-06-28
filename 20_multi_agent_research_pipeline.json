@@ -1,0 +1,101 @@
+{
+  "name": "20 - Multi-Agent Research Pipeline (Orchestrator + Specialist Agents)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "research-request", "responseMode": "responseNode" },
+      "id": "research-webhook", "name": "Research Request Webhook",
+      "type": "n8n-nodes-base.webhook", "typeVersion": 1, "position": [240, 400],
+      "webhookId": "multiagent-020"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nreturn [{ json: { research_id: 'RSCH-' + Date.now(), topic: body.topic || '', depth: body.depth || 'comprehensive', output_format: body.output_format || 'report', requester: body.requester || '', requester_email: body.requester_email || '', use_case: body.use_case || 'general', deadline: body.deadline || null, started_at: new Date().toISOString() } }];"
+      },
+      "id": "parse-request", "name": "Parse Research Request",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are the ORCHESTRATOR agent in a multi-agent research system. Your job is to decompose the research topic into specialized sub-tasks and define what each specialist agent should investigate.\n\nRESEARCH TOPIC: {{ $json.topic }}\nDEPTH: {{ $json.depth }}\nUSE CASE: {{ $json.use_case }}\nREQUESTED BY: {{ $json.requester }}\n\nBreak this into 5 specialist research tracks. Return JSON:\n{\n  \"RESEARCH_PLAN\": {\n    \"topic\": \"refined topic statement\",\n    \"hypothesis\": \"key hypothesis to investigate\",\n    \"scope\": \"what is and is not included\"\n  },\n  \"SPECIALIST_TASKS\": [\n    { \"agent\": \"Market_Analyst\", \"task\": \"specific research task\", \"key_questions\": [\"3 questions\"], \"deliverable\": \"what to produce\" },\n    { \"agent\": \"Technical_Researcher\", \"task\": \"specific research task\", \"key_questions\": [\"3 questions\"], \"deliverable\": \"what to produce\" },\n    { \"agent\": \"Competitive_Intelligence\", \"task\": \"specific research task\", \"key_questions\": [\"3 questions\"], \"deliverable\": \"what to produce\" },\n    { \"agent\": \"Data_Analyst\", \"task\": \"specific research task\", \"key_questions\": [\"3 questions\"], \"deliverable\": \"what to produce\" },\n    { \"agent\": \"Strategic_Advisor\", \"task\": \"specific research task\", \"key_questions\": [\"3 questions\"], \"deliverable\": \"what to produce\" }\n  ],\n  \"SYNTHESIS_INSTRUCTIONS\": \"how to combine the findings\",\n  \"SUCCESS_CRITERIA\": [\"what makes this research successful\"]\n}" }] },
+        "options": { "maxTokens": 2000, "temperature": 0.3 }
+      },
+      "id": "orchestrator-agent", "name": "Orchestrator Agent",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [680, 400],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet plan = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) plan = JSON.parse(m[0]); } catch(e) {}\nconst requestData = $('Parse Research Request').item.json;\nreturn plan.SPECIALIST_TASKS?.map(task => ({ json: { ...requestData, task, research_plan: plan.RESEARCH_PLAN, synthesis_instructions: plan.SYNTHESIS_INSTRUCTIONS } })) || [{ json: { ...requestData, error: 'Failed to parse plan', plan } }];"
+      },
+      "id": "parse-plan", "name": "Parse Research Plan",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are the {{ $json.task.agent }} specialist agent. Execute your assigned research task.\n\nMAIN TOPIC: {{ $json.topic }}\nYOUR TASK: {{ $json.task.task }}\nDELIVERABLE: {{ $json.task.deliverable }}\n\nKEY QUESTIONS TO ANSWER:\n{{ $json.task.key_questions?.map((q,i)=>(i+1)+'. '+q).join('\\n') }}\n\nResearch context: {{ $json.research_plan?.topic }}\nHypothesis: {{ $json.research_plan?.hypothesis }}\n\nConduct thorough research and provide your findings. Be specific, cite reasoning, include data points where relevant. Return JSON:\n{\n  \"agent\": \"{{ $json.task.agent }}\",\n  \"task_completed\": \"{{ $json.task.task }}\",\n  \"findings\": [\n    { \"question\": \"Q1\", \"answer\": \"detailed answer\", \"confidence\": 0-100, \"key_data_points\": [\"data\"] },\n    { \"question\": \"Q2\", \"answer\": \"detailed answer\", \"confidence\": 0-100, \"key_data_points\": [\"data\"] },\n    { \"question\": \"Q3\", \"answer\": \"detailed answer\", \"confidence\": 0-100, \"key_data_points\": [\"data\"] }\n  ],\n  \"key_insight\": \"single most important finding\",\n  \"supporting_evidence\": [\"evidence list\"],\n  \"limitations\": [\"what this research cannot confirm\"],\n  \"deliverable_output\": \"the specific deliverable requested\"\n}" }] },
+        "options": { "maxTokens": 2000, "temperature": 0.4 }
+      },
+      "id": "specialist-agent", "name": "Specialist Agent (runs per task)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [1120, 400],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst agentResults = items.map(item => {\n  const resp = item.json;\n  let findings = {};\n  try { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) findings = JSON.parse(m[0]); } catch(e) {}\n  return findings;\n});\nconst requestData = items[0]?.json || {};\nreturn [{ json: { research_id: requestData.research_id, topic: requestData.topic, agent_results: agentResults, agent_count: agentResults.length, requester_email: requestData.requester_email, synthesis_instructions: requestData.synthesis_instructions, collected_at: new Date().toISOString() } }];"
+      },
+      "id": "collect-results", "name": "Collect Agent Results",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": { "values": [{ "role": "user", "content": "=You are the SYNTHESIS agent. You have received research findings from {{ $json.agent_count }} specialist agents. Synthesize all findings into a coherent, actionable research report.\n\nTOPIC: {{ $json.topic }}\nSYNTHESIS INSTRUCTIONS: {{ $json.synthesis_instructions }}\n\nAGENT FINDINGS:\n{{ JSON.stringify($json.agent_results, null, 2) }}\n\nReturn JSON:\n{\n  \"EXECUTIVE_SUMMARY\": \"4-5 sentence executive summary\",\n  \"KEY_FINDINGS\": [\"top 7 findings across all agents\"],\n  \"CROSS_AGENT_INSIGHTS\": [\"patterns that emerged across multiple agents\"],\n  \"CONTRADICTIONS_RESOLVED\": [\"any conflicting findings and how resolved\"],\n  \"CONFIDENCE_LEVEL\": \"HIGH/MEDIUM/LOW with explanation\",\n  \"RECOMMENDATIONS\": [\n    { \"recommendation\": \"text\", \"priority\": \"HIGH/MEDIUM/LOW\", \"rationale\": \"why\", \"expected_impact\": \"impact\" }\n  ],\n  \"KNOWLEDGE_GAPS\": [\"what further research is needed\"],\n  \"RISK_FACTORS\": [\"key risks to consider\"],\n  \"NEXT_STEPS\": [\"actionable next steps\"],\n  \"FULL_REPORT_SECTIONS\": {\n    \"Market_Analysis\": \"paragraph\",\n    \"Technical_Assessment\": \"paragraph\",\n    \"Competitive_Landscape\": \"paragraph\",\n    \"Data_Insights\": \"paragraph\",\n    \"Strategic_Recommendations\": \"paragraph\"\n  }\n}" }] },
+        "options": { "maxTokens": 4000, "temperature": 0.3 }
+      },
+      "id": "synthesis-agent", "name": "Synthesis Agent",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic", "typeVersion": 1, "position": [1560, 400],
+      "credentials": { "anthropicApi": { "id": "anthropic-creds", "name": "Anthropic API" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nlet report = {};\ntry { const t = resp.content?.[0]?.text || resp.text || ''; const m = t.match(/\\{[\\s\\S]*\\}/); if(m) report = JSON.parse(m[0]); } catch(e) {}\nconst collectData = $('Collect Agent Results').item.json;\nreturn [{ json: { research_id: collectData.research_id, topic: collectData.topic, requester_email: collectData.requester_email, report, completed_at: new Date().toISOString(), agents_used: collectData.agent_count } }];"
+      },
+      "id": "parse-synthesis", "name": "Parse Final Report",
+      "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1780, 400]
+    },
+    {
+      "parameters": {
+        "fromEmail": "research@ai-agents.com",
+        "toEmail": "={{ $json.requester_email }}",
+        "subject": "=Research Complete: {{ $json.topic }}",
+        "emailFormat": "html",
+        "message": "=<h1>Research Report: {{ $json.topic }}</h1><p><strong>Research ID:</strong> {{ $json.research_id }}<br><strong>Completed:</strong> {{ $json.completed_at }}<br><strong>Agents Used:</strong> {{ $json.agents_used }} specialist agents + orchestrator + synthesis</p><h2>Executive Summary</h2><p>{{ $json.report.EXECUTIVE_SUMMARY }}</p><h2>Key Findings</h2><ol>{{ ($json.report.KEY_FINDINGS || []).map(f => '<li>'+f+'</li>').join('') }}</ol><h2>Recommendations</h2>{{ ($json.report.RECOMMENDATIONS || []).map(r => '<p><strong>['+r.priority+'] '+r.recommendation+'</strong><br>Rationale: '+r.rationale+'<br>Impact: '+r.expected_impact+'</p>').join('') }}<h2>Next Steps</h2><ol>{{ ($json.report.NEXT_STEPS || []).map(s => '<li>'+s+'</li>').join('') }}</ol><h2>Market Analysis</h2><p>{{ $json.report.FULL_REPORT_SECTIONS?.Market_Analysis }}</p><h2>Technical Assessment</h2><p>{{ $json.report.FULL_REPORT_SECTIONS?.Technical_Assessment }}</p><h2>Strategic Recommendations</h2><p>{{ $json.report.FULL_REPORT_SECTIONS?.Strategic_Recommendations }}</p>"
+      },
+      "id": "deliver-report", "name": "Deliver Final Report",
+      "type": "n8n-nodes-base.emailSend", "typeVersion": 2, "position": [2000, 300],
+      "credentials": { "smtp": { "id": "smtp-creds", "name": "SMTP" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ research_id: $json.research_id, status: 'completed', agents_used: $json.agents_used, findings_count: $json.report?.KEY_FINDINGS?.length || 0, recommendations_count: $json.report?.RECOMMENDATIONS?.length || 0, confidence: $json.report?.CONFIDENCE_LEVEL }) }}"
+      },
+      "id": "research-response", "name": "Research Response",
+      "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1, "position": [2000, 500]
+    }
+  ],
+  "connections": {
+    "Research Request Webhook": { "main": [[{ "node": "Parse Research Request", "type": "main", "index": 0 }]] },
+    "Parse Research Request": { "main": [[{ "node": "Orchestrator Agent", "type": "main", "index": 0 }]] },
+    "Orchestrator Agent": { "main": [[{ "node": "Parse Research Plan", "type": "main", "index": 0 }]] },
+    "Parse Research Plan": { "main": [[{ "node": "Specialist Agent (runs per task)", "type": "main", "index": 0 }]] },
+    "Specialist Agent (runs per task)": { "main": [[{ "node": "Collect Agent Results", "type": "main", "index": 0 }]] },
+    "Collect Agent Results": { "main": [[{ "node": "Synthesis Agent", "type": "main", "index": 0 }]] },
+    "Synthesis Agent": { "main": [[{ "node": "Parse Final Report", "type": "main", "index": 0 }]] },
+    "Parse Final Report": { "main": [[{ "node": "Deliver Final Report", "type": "main", "index": 0 }, { "node": "Research Response", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "multi-agent" }, { "name": "research" }, { "name": "orchestration" }]
+}
